@@ -37,13 +37,15 @@ being written is read without a lock, never cached, and skipped with a warning i
 
 --- the saved result: bo_rate.npz (so the shards can be deleted) -----------------------------------
 
-Every analysis of raw data (shards/ or data.hdf) also writes <point dir>/bo_rate.npz: the per-unit
-partials themselves (unit_n: trajectories per unit, unit_past: count past R* at every time, in
-trajectory order) + the time grid, R*, the run's config_json and its configured n_traj.  That is
-everything this analysis is built from, so from bo_rate.npz alone P_2, K_12, the fit and the block
-analysis are recomputed exactly -- with ANY --nblocks (blocks are groups of whole units), --fitmin /
---fitmax, --beta and --tmax.  Only --epsil (it moves R*) needs the raw data again.  A few hundred kB
-for 10^6 trajectories.
+Every analysis of raw data (shards/ or data.hdf) also writes <point dir>/bo_rate.npz: --save-blocks
+(default 500) contiguous BLOCKS of whole units, in trajectory order, each with its trajectory count and
+its count past R* at every time, plus the time grid, R*, the run's config_json and its configured
+n_traj.  That is everything the block analysis needs, so from bo_rate.npz alone P_2, K_12, the fit and
+the block analysis are recomputed exactly -- with any --nblocks up to the saved number (for one
+dividing it, the blocks are identical to a shard analysis), --fitmin / --fitmax, --beta and --tmax.
+Only --epsil (it moves R*) needs the raw data again.  ~0.6 MB at T = 151, whatever n_traj.  Files
+written before this layout stored every unit (~12 MB for 10^6 trajectories in shards of 100); they
+still load, and --compact rewrites them small (scan_rates.py --compact does a whole method dir).
 
     --delete-shards   after bo_rate.npz is written, delete shards/ and shards_partials/ -- only when
                       the run is complete (n_traj reached the config's n_traj, no shard still being
@@ -144,21 +146,47 @@ def reduce(path, epsil_ovr=None, ncores=None, unit_rows=1000, cache=True, refres
                 cache_stats=st)
 
 
-def save_reduced(path, red):
-    """bo_rate.npz: the per-unit partials + metadata (written whole, then renamed: never a half file)."""
+# The saved file holds BLOCK sums (SAVE_BLOCKS blocks of whole units, in trajectory order): all the
+# block analysis needs, ~0.6 MB at T = 151 whatever n_traj.  _VERSION_SAVED marks this layout; the
+# older per-unit layout (_VERSION, 'unit_past') still loads, and --compact rewrites it.
+SAVE_BLOCKS = 500
+_VERSION_SAVED = _VERSION + 'b'
+_META = ('Rs', 'epsil', 'nbds', 'config_json', 'n_traj_cfg', 'n_files', 'complete', 'unit_rows')
+
+
+def to_blocks(red, nblocks=None):
+    """blk_n (B,), blk_past (B, T) block sums, n_units: unit-level input grouped into nblocks
+    contiguous blocks of whole units (default one per unit), block-level input regrouped likewise."""
+    if 'blk_n' in red:
+        n_b, past, n_units = red['blk_n'], red['blk_past'], int(red['n_units'])
+    else:
+        n_b, past, n_units = red['unit_n'], red['unit_past'], int(red['unit_n'].size)
+    avail = int(np.asarray(n_b).size)
+    nb = avail if nblocks is None else max(1, min(int(nblocks), avail))
+    grp = np.array_split(np.arange(avail), nb)
+    out = dict(blk_n=np.array([np.sum(n_b[g]) for g in grp], dtype=np.int64),
+               blk_past=np.stack([past[g].sum(axis=0) for g in grp]), n_units=n_units, avail=avail)
+    for k in ('time', 'cache_stats') + _META:
+        if k in red:
+            out[k] = red[k]
+    return out
+
+
+def save_reduced(path, red, save_blocks=SAVE_BLOCKS):
+    """bo_rate.npz: save_blocks block sums + metadata (written whole, then renamed: never a half file)."""
+    b = to_blocks(red, save_blocks if 'blk_n' not in red or save_blocks < red['blk_n'].size else None)
     tmp = path + '.tmp.npz'
-    np.savez(tmp, version=_VERSION, time=red['time'], unit_n=red['unit_n'], unit_past=red['unit_past'],
-             Rs=red['Rs'], epsil=red['epsil'], nbds=red['nbds'], config_json=red['config_json'],
-             n_traj_cfg=red['n_traj_cfg'], n_files=red['n_files'], complete=red['complete'],
-             unit_rows=red['unit_rows'])
+    np.savez(tmp, version=_VERSION_SAVED, time=red['time'], blk_n=b['blk_n'], blk_past=b['blk_past'],
+             n_units=b['n_units'], **{k: red[k] for k in _META})
     os.replace(tmp, path)
 
 
 def load_reduced(path, epsil_ovr=None):
-    """The reduce() dict back from a bo_rate.npz."""
+    """The saved partials of a bo_rate.npz, block layout or the older per-unit one."""
     with np.load(path, allow_pickle=False) as z:
-        if str(z['version']) != _VERSION:
-            raise RuntimeError(f'{path} was written by analyze_bo_rate {z["version"]}, this is {_VERSION}: '
+        ver = str(z['version'])
+        if ver not in (_VERSION, _VERSION_SAVED):
+            raise RuntimeError(f'{path} was written by analyze_bo_rate {ver}, this is {_VERSION_SAVED}: '
                                f'it needs the raw data again')
         red = {k: z[k] for k in z.files}
     for k in ('Rs', 'epsil'):
@@ -174,30 +202,35 @@ def load_reduced(path, epsil_ovr=None):
     return red
 
 
+def compact(path, save_blocks=SAVE_BLOCKS):
+    """Rewrite a saved bo_rate.npz in the block layout. (bytes before, after), or None if already compact."""
+    red = load_reduced(path)
+    if 'blk_n' in red and red['blk_n'].size <= save_blocks:
+        return None
+    before = os.path.getsize(path)
+    save_reduced(path, red, save_blocks)
+    return before, os.path.getsize(path)
+
+
 def finish(red, nblocks=None, fitmin=5.0, fitmax=15.0, beta_ovr=None):
-    """P_2, K_12, the full fit and the block analysis from the per-unit partials (reduce / bo_rate.npz)."""
-    time, used_n, used_past = red['time'], red['unit_n'], red['unit_past']
+    """P_2, K_12, the full fit and the block analysis from the partials (reduce() or a bo_rate.npz)."""
+    time = red['time']
     cfg = json.loads(red['config_json'])
     kvec, lbd, delta = float(cfg['kvec']), float(cfg['lbd']), float(cfg['delta'])
     epsil, Rs, nbds = red['epsil'], red['Rs'], red['nbds']
     beta = float(cfg['beta']) if beta_ovr is None else float(beta_ovr)
-    n_units = int(used_n.size)
-    n_traj = int(used_n.sum())
 
-    nb = n_units if nblocks is None else max(1, min(int(nblocks), n_units))
-    if nblocks is not None and int(nblocks) > n_units:
-        print(f'[bo] NOTE: only {n_units} units, so {nb} blocks instead of {nblocks}', flush=True)
-    tot = np.zeros(time.size)
-    blk = np.zeros((nb, time.size))
-    block_sizes = np.zeros(nb)
-    for b, grp in enumerate(np.array_split(np.arange(n_units), nb)):
-        for i in grp:
-            tot += used_past[i]
-            blk[b] += used_past[i]
-            block_sizes[b] += int(used_n[i])
+    b = to_blocks(red, nblocks)
+    nb, n_units = b['blk_n'].size, b['n_units']
+    if nblocks is not None and int(nblocks) > b['avail']:
+        what = 'units' if 'blk_n' not in red else 'saved blocks'
+        print(f'[bo] NOTE: only {b["avail"]} {what}, so {nb} blocks instead of {nblocks}', flush=True)
+    block_sizes = b['blk_n'].astype(np.float64)
+    n_traj = int(block_sizes.sum())
+    tot = b['blk_past'].sum(axis=0)
 
     P2 = tot / n_traj
-    blk_P2 = blk / block_sizes[:, None]
+    blk_P2 = b['blk_past'] / block_sizes[:, None]
     P2_SE = block_sem_from_means(blk_P2, nb)
     P2eq = 1.0 / (1.0 + np.exp(-beta * epsil))
     K12, K12_SE, _ = k12_from_p2(P2, P2eq, P2_SE)
@@ -213,7 +246,8 @@ def finish(red, nblocks=None, fitmin=5.0, fitmax=15.0, beta_ovr=None):
 
 
 def compute(path, nblocks=None, fitmin=5.0, fitmax=15.0, beta_ovr=None, epsil_ovr=None,
-            ncores=None, unit_rows=1000, cache=True, refresh=False, cache_dir=None, save_to=None):
+            ncores=None, unit_rows=1000, cache=True, refresh=False, cache_dir=None, save_to=None,
+            save_blocks=SAVE_BLOCKS):
     """
     reduce() + finish(): the analysis of a shard directory or a data.hdf -- or of a bo_rate.npz, if
     `path` is one.  save_to: also write the per-unit partials there (bo_rate.npz).
@@ -224,7 +258,7 @@ def compute(path, nblocks=None, fitmin=5.0, fitmax=15.0, beta_ovr=None, epsil_ov
         red = reduce(path, epsil_ovr=epsil_ovr, ncores=ncores, unit_rows=unit_rows, cache=cache,
                      refresh=refresh, cache_dir=cache_dir)
         if save_to and epsil_ovr is None:
-            save_reduced(save_to, red)
+            save_reduced(save_to, red, save_blocks)
         elif save_to:                        # never overwrite the run's own counts with a moved R*
             print(f'[bo] --epsil given: {save_to} not written (it holds the counts past the run\'s own R*)',
                   flush=True)
@@ -322,6 +356,11 @@ def _main():
                     help='after saving bo_rate.npz, delete shards/ and shards_partials/ (complete runs only)')
     ap.add_argument('--saved-only', action='store_true',
                     help='analyse bo_rate.npz even if shards/ or data.hdf is still there')
+    ap.add_argument('--save-blocks', type=int, default=SAVE_BLOCKS,
+                    help=f'blocks kept in bo_rate.npz (default {SAVE_BLOCKS}): later analyses can use any '
+                         f'--nblocks up to this')
+    ap.add_argument('--compact', action='store_true',
+                    help='only rewrite this point\'s bo_rate.npz in the small block layout, then exit')
     ap.add_argument('--nblocks', type=int, default=100, help='trajectory blocks (default 100)')
     ap.add_argument('--fitmin',  type=float, default=5.0, help='fit window start (default 5)')
     ap.add_argument('--fitmax',  type=float, default=15.0, help='fit window end (default 15)')
@@ -341,9 +380,15 @@ def _main():
                     help='worker processes (default: the CPUs of the SLURM allocation, else 1)')
     ap.add_argument('--out',     default='analyze_bo_rate.png', help='output png')
     a = ap.parse_args()
+    if a.compact:
+        if os.path.isfile(SAVED):
+            res = compact(SAVED, a.save_blocks)
+            print(f'[bo] {SAVED}: ' + ('already compact' if res is None else
+                                       f'{res[0] / 1e6:.1f} MB -> {res[1] / 1e6:.2f} MB'))
+        return
     kw = dict(nblocks=a.nblocks, fitmin=a.fitmin, fitmax=a.fitmax, beta_ovr=a.beta, epsil_ovr=a.epsil,
               ncores=a.ncores, unit_rows=a.unit_rows, cache=not a.no_cache, refresh=a.refresh,
-              cache_dir=a.cache_dir)
+              cache_dir=a.cache_dir, save_blocks=a.save_blocks)
     try:
         if a.file is None:                   # this point dir: raw data if present, else bo_rate.npz
             r, src = analyze_point('', saved_only=a.saved_only, **kw)
@@ -357,7 +402,7 @@ def _main():
         raise SystemExit(f'[bo] {e}')
     _plot(a.out, r, tmax=a.tmax)
     if src == 'raw' and a.epsil is None:
-        print(f"[bo] saved the per-unit partials to {os.path.join(os.path.dirname(os.path.normpath(path)), SAVED)}")
+        print(f"[bo] saved the block partials to {os.path.join(os.path.dirname(os.path.normpath(path)), SAVED)}")
     else:
         print(f"[bo] analysed from {path} (no raw data read)")
 
