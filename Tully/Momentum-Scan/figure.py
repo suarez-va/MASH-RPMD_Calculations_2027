@@ -45,7 +45,7 @@ EXACT = ("DVR-Libra", "Exact")
 INITS = [("Deterministic-Init", "Deterministic-Init"), ("Wigner-Init", "Wigner-Init")]
 # MASH (solid line + SE band); MASH-RPMD = every RPMD_GLOB dir, markers by increasing beta
 MASH = ("MASH-Classical", "MASH")
-RPMD_GLOB = "MASH-Quantum-beta*"
+RPMD_GLOB = "MASH-Quantum-Lambda*"
 RPMD_MARKERS = ["o", "s", "^", "D", "v", "P"]
 # the max|M| panel: (init tree, method dir)
 M_FROM = ("Wigner-Init", "MASH-Classical")
