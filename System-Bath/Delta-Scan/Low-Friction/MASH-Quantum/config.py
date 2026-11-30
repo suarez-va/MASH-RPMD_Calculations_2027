@@ -16,7 +16,7 @@ CONFIG = {
     'slurm': {
         'max_tasks'     : 500,
         'job_name'      : 'MASHRPMD',
-        'time'          : '49:00:00',
+        'time'          : '99:00:00',
         'cpus_per_task' : 10,
         'max_concurrent': None,
         'partition'     : None,
