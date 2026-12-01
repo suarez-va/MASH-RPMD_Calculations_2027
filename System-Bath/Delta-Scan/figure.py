@@ -42,10 +42,11 @@ FRICTIONS = [("Low-Friction", "Low friction"), ("High-Friction", "High friction"
 HEOM_DIR = "HEOM-Libra"
 # (directory, legend label, colour): drawn as lines, no error bars
 LINES = [("BOMD-Classical", "BOMD", "g"),
-         ("MASH-Classical", "MASH", "r"),
+         ("MASH-Classical", "MASH", "b"),
          (HEOM_DIR,         "HEOM", "k")]
 # (directory, legend label, colour, marker): drawn as points with error bars
-POINTS = [("MASH-Quantum", "MASH-RPMD", "b", "o")]
+POINTS = [("BOMD-Quantum", "BOMD-RPMD", "g", "o"),
+          ("MASH-Quantum", "MASH-RPMD", "b", "o")]
 THEORY = ("Zusman", "darkorange")
 
 ap = argparse.ArgumentParser()
