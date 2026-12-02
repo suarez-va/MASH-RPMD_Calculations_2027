@@ -1,14 +1,15 @@
 """
 The final figure of the Delta scan: log10(beta*hbar*k) vs log10(beta*Delta) at fixed epsilon, for both
 frictions -- Low-Friction/ in the top panel, High-Friction/ in the bottom one -- on a shared x axis
-and ONE common y range:
+(exactly the scanned window, log10(beta*Delta) = -0.57 .. 0.57), each panel with its own y range
+fitted to its data:
 
     lines           BOMD-Classical (BOMD), MASH-Classical (MASH), HEOM-Libra (HEOM), the Zusman rate
     points + error  MASH-Quantum (MASH-RPMD), error bar = the block-analysis SE of the rate
 
     python3 figure.py                          # -> figure.png
-    python3 figure.py --xlim -0.6 0.6          # fixed x window
-    python3 figure.py --ylim -3.5 -0.5         # fixed y window (default: spans both panels' data)
+    python3 figure.py --xlim -0.6 0.6          # another x window (default: -0.57 0.57)
+    python3 figure.py --ylim-top -3 -0.2 --ylim-bottom -3 -1.6   # fixed y windows (default: fitted)
     python3 figure.py --no-theory --out scan.png
 
 It only reads each method's scan_rates.txt (the `log10_delta`, `rate`, `rate_err` arrays), so make
@@ -48,12 +49,15 @@ LINES = [("BOMD-Classical", "BOMD", "g"),
 POINTS = [("BOMD-Quantum", "BOMD-RPMD", "g", "o"),
           ("MASH-Quantum", "MASH-RPMD", "b", "o")]
 THEORY = ("Zusman", "darkorange")
+XLIM = (-0.57, 0.57)        # the rate scans run exactly over log10(beta*Delta) = -0.57 .. 0.57
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--xlim", type=float, nargs=2, default=None, metavar=("LO", "HI"),
-                help="x range in log10(beta*Delta) (default: spans all the data)")
-ap.add_argument("--ylim", type=float, nargs=2, default=None, metavar=("LO", "HI"),
-                help="common y range in log10(k beta hbar) (default: spans both panels' data)")
+ap.add_argument("--xlim", type=float, nargs=2, default=list(XLIM), metavar=("LO", "HI"),
+                help=f"x range in log10(beta*Delta) (default: {XLIM[0]:g} {XLIM[1]:g}, the scanned window)")
+ap.add_argument("--ylim-top", type=float, nargs=2, default=None, metavar=("LO", "HI"),
+                help="y range of the top (Low-Friction) panel (default: fitted to its data)")
+ap.add_argument("--ylim-bottom", type=float, nargs=2, default=None, metavar=("LO", "HI"),
+                help="y range of the bottom (High-Friction) panel (default: fitted to its data)")
 ap.add_argument("--rates", default="scan_rates.txt", help="summary file name in each method dir")
 ap.add_argument("--no-theory", action="store_true", help="leave out the Zusman curve")
 ap.add_argument("--out", default="figure.png", help="output png (relative to this directory)")
@@ -164,29 +168,38 @@ for friction, flabel in FRICTIONS:
 xs = [c[0] for *_, data in panels for c in data.values()]
 if not xs:
     raise SystemExit(f"no {args.rates} in any method directory under {script_dir} - nothing to plot")
-xmin, xmax = min(x.min() for x in xs), max(x.max() for x in xs)
-Dx = max(xmax - xmin, 0.1)
-xlim = tuple(args.xlim) if args.xlim is not None else (xmin - 0.05 * Dx, xmax + 0.05 * Dx)
+xlim = tuple(args.xlim)
 x_fine = np.linspace(xlim[0], xlim[1], 400)
 theory = {} if args.no_theory else {f: zusman(f, x_fine) for f, *_ in panels}
 
-# common y range: every plotted value of both panels (points with their error bars, the theory
-# curve inside the x window), padded 5%
-ys = []
-for friction, _, _, data in panels:
+
+def fitted_ylim(friction, data):
+    """y range of one panel: every value it plots inside the x window (the MASH-RPMD points with
+    their error bars, the theory curve), padded 5%."""
+    ys = []
     for method, (x, y, e) in data.items():
+        inside = (x >= xlim[0] - 1e-9) & (x <= xlim[1] + 1e-9)
         if method in [p[0] for p in POINTS]:
-            ys += [y - e, y + e]
+            ys += [(y - e)[inside], (y + e)[inside]]
         else:
-            ys.append(y)
+            ys.append(y[inside])
     if theory.get(friction) is not None:
         ys.append(theory[friction])
-ys = np.concatenate([np.ravel(y) for y in ys])
-ys = ys[np.isfinite(ys)]
-ylo, yhi = ys.min(), ys.max()
-Dy = max(yhi - ylo, 0.1)
-ylim = tuple(args.ylim) if args.ylim is not None else (ylo - 0.05 * Dy, yhi + 0.05 * Dy)
-print(f"x range {xlim[0]:.3f} .. {xlim[1]:.3f},  common y range {ylim[0]:.3f} .. {ylim[1]:.3f}")
+    ys = np.concatenate([np.ravel(y) for y in ys]) if ys else np.array([])
+    ys = ys[np.isfinite(ys)]
+    if not ys.size:
+        return None
+    lo, hi = ys.min(), ys.max()
+    pad = 0.05 * max(hi - lo, 0.05)
+    return lo - pad, hi + pad
+
+
+ylims = []
+for i, (friction, _, _, data) in enumerate(panels):
+    given = args.ylim_top if i == 0 else args.ylim_bottom
+    ylims.append(tuple(given) if given is not None else fitted_ylim(friction, data))
+print(f"x range {xlim[0]:g} .. {xlim[1]:g};  y ranges: " + ", ".join(
+    f"{f}: " + (f"{yl[0]:.3f} .. {yl[1]:.3f}" if yl else "-") for (f, *_), yl in zip(panels, ylims)))
 
 # ---------------------------------------------------------------- figure
 plt.rcParams.update({
@@ -211,9 +224,9 @@ plt.rcParams.update({
     'legend.frameon': False,
 })
 
-fig, axs = plt.subplots(len(panels), 1, figsize=(8, 9), sharex=True, sharey=True)
+fig, axs = plt.subplots(len(panels), 1, figsize=(8, 9), sharex=True)
 axs = np.atleast_1d(axs)
-for ax, (friction, flabel, gamma, data) in zip(axs, panels):
+for ax, (friction, flabel, gamma, data), ylim in zip(axs, panels, ylims):
     if theory.get(friction) is not None:
         ax.plot(x_fine, theory[friction], color=THEORY[1], lw=1.8, zorder=1)
     for method, mlabel, color in LINES:
@@ -232,7 +245,8 @@ for ax, (friction, flabel, gamma, data) in zip(axs, panels):
             bbox=dict(facecolor="white", edgecolor="0.6", boxstyle="round,pad=0.3"))
     ax.set_ylabel(r"$\log_{10}(k\beta\hbar)$")
     ax.set_xlim(xlim)
-    ax.set_ylim(ylim)
+    if ylim is not None:
+        ax.set_ylim(ylim)
 axs[-1].set_xlabel(r"$\log_{10}(\beta\Delta)$")
 
 # one method legend above the top panel
@@ -246,11 +260,12 @@ for method, mlabel, color, mk in POINTS:
     if any(method in d for *_, d in panels):
         handles.append(axs[0].errorbar([], [], [], fmt=mk, color=color, markersize=6, linewidth=1.5,
                                        capsize=3, label=mlabel))
-axs[0].legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=len(handles),
+# at most 3 entries per row, so the legend never runs wider than the panels
+axs[0].legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=min(3, len(handles)),
               borderaxespad=0.2, handletextpad=0.4, columnspacing=1.2)
 
 fig.tight_layout()
 fig.subplots_adjust(hspace=0.06)        # panels nearly touching, shared x axis
 png = args.out if os.path.isabs(args.out) else os.path.join(script_dir, args.out)
-fig.savefig(png)
+fig.savefig(png, bbox_inches="tight")      # keep the legend above the top panel in the image
 print(f"wrote {png}")
