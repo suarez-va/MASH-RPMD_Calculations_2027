@@ -1,4 +1,4 @@
-# MASH-Quantum-Lambda3  (final values C(T); max over t of |M(t)|, err = SE at that t; nblocks as saved per point, 10 for the points analysed in this run)
+# MASH-Quantum-Lambda3  (final values C(T); max over t of |M(t)|, err = SE at that t; nblocks as saved per point, 100 for the points analysed in this run)
 # nucP_init    n_traj        T         CRg     CRg_err         CTg     CTg_err         CRe     CRe_err         CTe     CTe_err    max|MRg|       err    max|MTg|       err    max|MRe|       err    max|MTe|       err
           2    100000    20000    0.997859    0.001497    0.000706    0.000112    0.000000    0.000000    0.000000    0.000000   1.115e-04   3.6e-05   1.470e-05   7.0e-06   0.000e+00   0.0e+00   0.000e+00   0.0e+00
         2.5    100000    16000    0.988538    0.001398    0.010027    0.000302    0.000000    0.000000    0.000000    0.000000   2.170e-04   6.0e-05   7.964e-05   2.7e-05   0.000e+00   0.0e+00   0.000e+00   0.0e+00

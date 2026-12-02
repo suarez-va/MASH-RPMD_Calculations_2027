@@ -1,4 +1,4 @@
-# MASH-Classical  (final values C(T); max over t of |M(t)|, err = SE at that t; nblocks as saved per point, 10 for the points analysed in this run)
+# MASH-Classical  (final values C(T); max over t of |M(t)|, err = SE at that t; nblocks as saved per point, 100 for the points analysed in this run)
 # nucP_init    n_traj        T         CRg     CRg_err         CTg     CTg_err         CRe     CRe_err         CTe     CTe_err    max|MRg|       err    max|MTg|       err    max|MRe|       err    max|MTe|       err
         1.9   1000000    21053    1.000519    0.000746    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000   5.897e-05   1.0e-05   5.304e-07   5.3e-07   1.055e-06   1.1e-06   1.036e-06   1.0e-06
           2   1000000    20000    1.000519    0.000746    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000   7.823e-05   1.4e-05   0.000e+00   0.0e+00   1.184e-06   1.2e-06   1.557e-06   1.6e-06

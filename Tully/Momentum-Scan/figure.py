@@ -5,8 +5,9 @@ the incident momentum nucP_init, for both initial conditions.  Three panels shar
     top     Deterministic-Init: final channel populations C_Rg, C_Tg, C_Re, C_Te
     middle  Wigner-Init:        the same
             exact (DVR-Libra, the same curves in both): dashed lines; MASH (MASH-Classical): solid lines
-            with the block SE as a shaded band; MASH-RPMD (every MASH-Quantum-beta*/, ordered by the
-            beta in its config.py): markers with error bars, one marker per beta in both panels
+            with the block SE as a shaded band; MASH-RPMD (every MASH-Quantum-Lambda*/, ordered by the
+            beta in its config.py): markers with error bars joined by a thin line, one marker per beta
+            in both panels, labelled by the thermal wavelength Lambda = hbar sqrt(2 pi beta / m)
     bottom  max over t of |M_c(t)| of Wigner-Init MASH-Classical -- the largest correction from the
             time-dependent weights in each channel (shaded: the SE at that time)
 
@@ -17,7 +18,7 @@ the incident momentum nucP_init, for both initial conditions.  Three panels shar
 It only reads each method's scan_transmission.txt, so make those first:
 
     DVR-Libra/                                          python3 2_collect.py
-    <Init>/MASH-Classical/, <Init>/MASH-Quantum-beta*/  python ../../../scan_transmission.py --ncores 10
+    <Init>/MASH-Classical/, <Init>/MASH-Quantum-Lambda*/  python ../../../scan_transmission.py --ncores 10
 
 A method directory without a scan_transmission.txt is skipped with a warning.  A scan_transmission.txt
 whose first line starts with "# PLACEHOLDER" (a stand-in copy of another method's result, so the figure
@@ -50,7 +51,7 @@ RPMD_MARKERS = ["o", "s", "^", "D", "v", "P"]
 # the max|M| panel: (init tree, method dir)
 M_FROM = ("Wigner-Init", "MASH-Classical")
 # channels, colours as analyze_transmission.py
-CHANNELS = [("Rg", "C0"), ("Tg", "C2"), ("Re", "C1"), ("Te", "C3")]
+CHANNELS = [("Rg", "C2"), ("Tg", "C3"), ("Re", "C1"), ("Te", "C0")]   # green, red, orange, blue
 PLACEHOLDER = "# PLACEHOLDER"
 
 ap = argparse.ArgumentParser()
@@ -101,15 +102,26 @@ def load(rel):
 
 def config_beta(rel):
     """beta of an RP_MASH method dir, from its config.py."""
+    return float(config(rel)["beta"])
+
+
+def config(rel):
     spec = importlib.util.spec_from_file_location("_figure_cfg_" + re.sub(r"\W", "_", rel),
                                                   os.path.join(args.root, rel, "config.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return float(mod.CONFIG["beta"])
+    return mod.CONFIG
+
+
+def thermal_wavelength(rel):
+    """Lambda = hbar sqrt(2 pi beta / m) (hbar = 1) of an RP_MASH method dir -- the MASH-Quantum
+    configs set beta = Lambda^2 m / (2 pi), so this recovers their Lambda (1, 3, ...)."""
+    c = config(rel)
+    return float(np.sqrt(2.0 * np.pi * float(c["beta"]) / float(np.atleast_1d(c["mass"])[0])))
 
 
 def rpmd_dirs(init):
-    """{beta: dir relative to --root} of the MASH-Quantum-beta*/ dirs of one init tree."""
+    """{beta: dir relative to --root} of the MASH-Quantum-Lambda*/ dirs of one init tree."""
     out = {}
     for d in glob.glob(os.path.join(args.root, init, RPMD_GLOB + "/")):
         rel = os.path.join(init, os.path.basename(os.path.normpath(d)))
@@ -123,6 +135,11 @@ exact = load(EXACT[0])
 rpmd = {init: rpmd_dirs(init) for init, _ in INITS}
 betas = sorted(set(b for d in rpmd.values() for b in d))           # one marker per beta, all panels
 marker = {b: RPMD_MARKERS[i % len(RPMD_MARKERS)] for i, b in enumerate(betas)}
+# legend label of each beta: the thermal wavelength it was set from (same in both init trees)
+lam = {}
+for d in rpmd.values():
+    for b, rel in d.items():
+        lam.setdefault(b, thermal_wavelength(rel))
 panels = []                       # per init: (label, mash data or None, [(beta, data)])
 for init, label in INITS:
     m = load(os.path.join(init, MASH[0]))
@@ -174,8 +191,9 @@ for ax, (label, m, r) in zip(axs[:2], panels):
                 ax.fill_between(x, y - e, y + e, color=col, alpha=0.2, lw=0)
         for b, s in r:
             if f"C{ch}" in s:
-                ax.errorbar(s["nucP_init"], s[f"C{ch}"], s.get(f"C{ch}_err"), fmt=marker[b], markersize=5,
-                            linewidth=1.2, color=col)
+                # markers with error bars, joined by a thin line
+                ax.errorbar(s["nucP_init"], s[f"C{ch}"], s.get(f"C{ch}_err"), fmt=marker[b] + "-",
+                            markersize=5, linewidth=0.6, elinewidth=1.2, color=col)
     if m is None and not r:
         no_data(ax, f"no {label} MASH / MASH-RPMD data")
     ax.text(0.99, 0.5, label, transform=ax.transAxes, ha="right", va="center", fontsize=16,
@@ -215,8 +233,9 @@ if exact is not None:
 if any(m is not None for _, m, _ in panels):
     m_handles.append(Line2D([], [], color="k", lw=2.2, label=MASH[1]))
 for b in sorted(set(b for _, _, r in panels for b, _ in r)):
-    m_handles.append(axs[0].errorbar([], [], [], fmt=marker[b], markersize=5, linewidth=1.2, color="k",
-                                     label=rf"MASH-RPMD $\beta$={b:g}"))
+    m_handles.append(axs[0].errorbar([], [], [], fmt=marker[b] + "-", markersize=5, linewidth=0.6,
+                                     elinewidth=1.2, color="k",
+                                     label=rf"MASH-RPMD $\Lambda=\hbar\sqrt{{2\pi\beta/m}}={lam[b]:.3g}$"))
 leg = axs[0].legend(handles=ch_handles, loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=4,
                     handlelength=1.2, borderaxespad=0.2)
 axs[0].add_artist(leg)

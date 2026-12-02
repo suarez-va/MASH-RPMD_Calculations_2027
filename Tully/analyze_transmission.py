@@ -309,7 +309,7 @@ def _plot(out, r, tmax=None):
         r = {k: (v[msk] if isinstance(v, np.ndarray) and v.shape == msk.shape else v)
              for k, v in r.items()}
 
-    colors = ('C0', 'C2', 'C1', 'C3')
+    colors = ('C2', 'C3', 'C1', 'C0')        # Rg green, Tg red, Re orange, Te blue (as Momentum-Scan/figure.py)
     fig, axs = plt.subplots(1, 2, figsize=(13.0, 5.0))
     _panel(axs[0], t, r, ('CRg', 'CTg', 'CRe', 'CTe'),
            (r'$C_{Rg}(t)=\langle W_{PP}^{(m)}\,h(-R(t))\,h(-S_z(t))\rangle$',

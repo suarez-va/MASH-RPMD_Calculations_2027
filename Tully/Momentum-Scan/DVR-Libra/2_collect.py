@@ -10,7 +10,13 @@ for every point p0_grid/p0_<p0>/ it
   3. with --delete-raw, deletes densities.npz once transmission.npz is safely written,
 
 and then writes scan_transmission.txt in this directory over ALL points analysed so far (final values
-C_c(t_final); *_err = 0, exact dynamics has no M) -- the layout ../figure.py reads.  A point whose
+C_c(t_final); *_err = 0, exact dynamics has no M) -- the layout ../figure.py reads.
+
+Norm drift: libra's split-operator propagation runs in single precision, so norm(t) drifts slightly
+(up to ~1e-3).  Every reported C_c(t) -- the png and scan_transmission.txt -- is divided by norm(t),
+e.g. a point ending at norm 0.99 has its channels multiplied by 1/0.99 = 1.0101..., so the four
+channels sum to 1.  transmission.npz keeps the RAW series and the norm, so this is reversible:
+--no-renorm reports the raw values.  (Redraw existing pngs with --replot.)  A point whose
 densities.npz is gone is read back from its transmission.npz, so batches accumulate with no separate
 merge step:
 
@@ -52,6 +58,8 @@ ap.add_argument("--saved-only", action="store_true",
 ap.add_argument("--replot", action="store_true",
                 help="redraw the png of points read from transmission.npz (else only a missing png)")
 ap.add_argument("--tmax", type=float, default=None, help="truncate the PLOTS to t <= tmax")
+ap.add_argument("--no-renorm", action="store_true",
+                help="report the raw C_c(t) instead of C_c(t) / norm(t)")
 args = ap.parse_args()
 cfg_path = args.config if os.path.isabs(args.config) else os.path.join(script_dir, args.config)
 with open(cfg_path) as f:
@@ -100,6 +108,23 @@ def load(path):
     return r
 
 
+CHANNELS = ("CRg", "CTg", "CRe", "CTe", "Cm", "Cp")
+
+
+def renormalized(r):
+    """C_c(t) / norm(t) for every channel (the split-operator propagation, in libra's single precision,
+    lets the norm drift by up to ~1e-3; dividing it out makes the channels sum to 1 at every time).
+    transmission.npz keeps the RAW series and the norm, so this is applied on reading, never stored;
+    'norm' itself stays the raw norm, as a diagnostic.  --no-renorm returns r unchanged."""
+    if args.no_renorm:
+        return r
+    out = dict(r)
+    for k in CHANNELS:
+        out[k] = r[k] / r["norm"]
+    out["renormalized"] = True
+    return out
+
+
 def plot(path, r, diag):
     import matplotlib
     matplotlib.use("Agg")
@@ -107,12 +132,13 @@ def plot(path, r, diag):
     t = r["time"]
     m = t <= args.tmax if args.tmax is not None else np.ones_like(t, bool)
     fig, ax = plt.subplots(figsize=(8.0, 5.0))
-    for key, col, lab in (("CRg", "C0", r"$C_{Rg}(t)$"), ("CTg", "C2", r"$C_{Tg}(t)$"),
-                          ("CRe", "C1", r"$C_{Re}(t)$"), ("CTe", "C3", r"$C_{Te}(t)$")):
+    # Rg green, Tg red, Re orange, Te blue -- the same colours as ../figure.py and analyze_transmission.py
+    for key, col, lab in (("CRg", "C2", r"$C_{Rg}(t)$"), ("CTg", "C3", r"$C_{Tg}(t)$"),
+                          ("CRe", "C1", r"$C_{Re}(t)$"), ("CTe", "C0", r"$C_{Te}(t)$")):
         ax.plot(t[m], r[key][m], color=col, lw=2, label=lab)
     ax.plot(t[m], r["norm"][m], color="0.5", lw=1, ls="--", label="norm")
     ax.set_xlabel("t (a.u.)")
-    ax.set_ylabel(r"$C(t)$")
+    ax.set_ylabel(r"$C(t)\,/\,\mathrm{norm}(t)$" if r.get("renormalized") else r"$C(t)$")
     ax.set_ylim(-0.03, 1.05)
     ax.legend(frameon=False, ncol=3, fontsize=10)
     ax.set_title(f"exact (DVR), $p_0$ = {r['p0']:g}:  run_time_factor {r['run_time_factor']:g}, "
@@ -147,14 +173,15 @@ for d in points:
                       f"- skipped")
                 continue
             r = compute(raw)
-            save(saved, r)
+            save(saved, r)                     # the RAW series: renormalization is applied on reading
+            r = renormalized(r)
             plot(png, r, diag)
             src = "raw"
             if args.delete_raw:
                 os.remove(raw)
                 src = "raw, deleted"
         elif os.path.isfile(saved):
-            r = load(saved)
+            r = renormalized(load(saved))
             if args.replot or not os.path.isfile(png):
                 plot(png, r, diag)
             src = "saved"
@@ -191,8 +218,9 @@ def _fmt_list(xs, fmt):
 
 
 label = os.path.basename(script_dir)
-lines = [f"# {label}  (exact quantum dynamics: final C_c(t_final); no M -- exact dynamics has no "
-         f"time-dependent weights)",
+lines = [f"# {label}  (exact quantum dynamics: final C_c(t_final)"
+         + ("" if args.no_renorm else " / norm(t_final), renormalized for the norm drift")
+         + "; norm column = the raw norm; no M -- exact dynamics has no time-dependent weights)",
          f"# {'nucP_init':>9s} {'t_final':>9s} {'factor':>6s}" + "".join(f" {k:>11s}" for k in ("CRg", "CTg", "CRe", "CTe"))
          + f" {'norm':>9s}"]
 for r, _, _ in rows:
