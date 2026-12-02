@@ -19,8 +19,9 @@ grids:
 
 heom:
   KK: 0
-  LL: 36
+  LL: 50
   spectral_density: 1                           # 1 = Brownian oscillator (expansion has KK+2 terms)
+  drop_fast_pole: 0                             # 1 = omit the fast pole (gamma ~ Gamma): slow pole + KK Matsubara terms
   truncation_scheme: 4
   do_scale: 1
   adm_tolerance: 0.0
@@ -31,14 +32,14 @@ heom:
   backend: numba                                # "numba" (fast, needs numba) or "cpp" (original C++ derivatives)
 
 therm:
-  dt: 0.0002
-  nsteps: 400001
-  nprint: 400000
+  dt: 0.0001
+  nsteps: 800001
+  nprint: 800000
 
 dyn:
-  dt: 0.0001
-  nsteps: 200001
-  nprint: 100
+  dt: 0.00005
+  nsteps: 400001
+  nprint: 200
 
 # Rate from a line fit: beta*hbar*k = slope of K2(t) = -P2eq ln|1 - P2(t)/P2eq| vs t/(beta*hbar)
 # over [fitmin, fitmax], in units of t/(beta*hbar) (the dyn leg ends at (nsteps-1)*dt = 20).
@@ -59,7 +60,7 @@ slurm:
   partition: null
   account: gts-jkretchmer3-chemx
   qos: null
-  time: "29:00:00"
+  time: "49:00:00"
   mem: "100G"                                   # per array task, i.e. per point
   max_concurrent: null                          # throttle: at most this many points running at once
   extra_sbatch: []                              # extra lines, e.g. ["--constraint=intel", "--mail-type=FAIL"]

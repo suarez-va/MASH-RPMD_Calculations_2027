@@ -285,6 +285,7 @@ def main():
     params = {
         "KK": h["KK"], "LL": h["LL"],
         "spectral_density": h["spectral_density"],
+        "drop_fast_pole": int(h.get("drop_fast_pole", 0)),
         "gamma": Gamma, "eta": Lambda, "omega": Omega, "temperature": T,
         "el_phon_couplings": initialize_el_phonon_couplings(2),
 
@@ -310,7 +311,12 @@ def main():
           + (f"   SLURM job {slurm} task {os.environ.get('SLURM_ARRAY_TASK_ID')} "
              f"on {os.uname().nodename}" if slurm else ""), flush=True)
 
-    nn_tot = compute_nn_tot(2 * (h["KK"] + (2 if h["spectral_density"] == 1 else 1)), h["LL"])
+    # number of exponentials: Debye KK+1; Brownian KK+2, minus the fast pole if drop_fast_pole
+    # (KK=-1 keeps only the slow pole, i.e. KK+2 = 1 as well)
+    nterms = h["KK"] + (2 if h["spectral_density"] == 1 else 1)
+    if h["spectral_density"] == 1 and h["KK"] >= 0 and params["drop_fast_pole"]:
+        nterms -= 1
+    nn_tot = compute_nn_tot(2 * nterms, h["LL"])
     print(f"nn_tot = {nn_tot}", flush=True)
 
     # ---------------- leg 1: thermalization ----------------
@@ -383,6 +389,7 @@ def main():
         "P2t_final": float(P2t[-1]),
         "beta": beta, "nn_tot": int(nn_tot),
         "KK": h["KK"], "LL": h["LL"], "spectral_density": h["spectral_density"],
+        "drop_fast_pole": params["drop_fast_pole"],
         "backend": params["backend"], "num_threads": num_threads,
         **fit,
         "t_therm_s": t_therm, "t_dyn_s": t_dyn,
