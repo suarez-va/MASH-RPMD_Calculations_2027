@@ -1,4 +1,4 @@
-# HEOM-Test  (HEOM, K2 fit [10,20], KK=1, LL=36)
+# HEOM-Libra  (HEOM, K2 fit [10,20], KK=1, LL=36)
 # log10_delta          k_fit          fit_r         k_last  warn
         -0.57   1.326719e-03       0.999997   1.318056e-03  
 -0.5584848485   1.372888e-03       0.999997   1.363850e-03  
