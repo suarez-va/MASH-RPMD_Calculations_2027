@@ -46,6 +46,7 @@ Usage (PYTHONPATH=<RP_MASH root>):
     python scan_transmission.py Momentum-Scan/*/ --ncores 10
     cd Momentum-Scan/MASH-Classical && python ../../scan_transmission.py --ncores 10
     python ../../../scan_transmission.py --ncores 10 --delete-shards     # batch mode, see above
+    cd QJP-Scan/jump_2 && python ../../scan_transmission.py --ncores 10  # a QJP-Scan jump set
 """
 
 import os
@@ -91,7 +92,8 @@ def _save_point(path, r, n_traj_cfg):
     tmp = path + '.tmp.npz'                  # written whole, then renamed: never a half file
     np.savez(tmp, time=r['time'], n_traj_cfg=np.int64(n_traj_cfg),
              **{k: r[k] for k in _SERIES}, **{k + '_SE': r[k + '_SE'] for k in _SERIES},
-             **{k: np.asarray(r[k]) for k in _SCALARS})
+             **{k: np.asarray(r[k]) for k in _SCALARS},
+             jump_times=np.asarray(r.get('jump_times', []), float))   # dashed lines in the plot
     os.replace(tmp, path)
 
 

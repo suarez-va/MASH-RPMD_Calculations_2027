@@ -1,7 +1,8 @@
 """
 analyze_transmission.py -- channel-resolved scattering populations C_c(t) for the Tully single avoided
 crossing, and their time-dependent-weight corrections M_c(t), in one streaming pass.  Output is a
-single two-panel figure (analyze_transmission.png).  Built exactly like analyze_data.py (same input, weights,
+single two-panel figure (analyze_transmission.png), with a dashed black vertical line at every jump time
+jump_index * delt.  Built exactly like analyze_data.py (same input, weights,
 compiled kernel, cached parallel map-reduce, block errors); only the observables differ.
 
 --- the observables --------------------------------------------------------------------------------
@@ -278,6 +279,7 @@ def compute(path, nblocks=None, slab=None, c0=None, ncores=None, unit_rows=1000,
              n_files=len({u.file for u in units}), n_units=n_units, cache_stats=st,
              Tjump=cfg.get('Tjump'), jump_label=jump_label(cfg), full_jump=cfg.get('full_jump'),
              jumps=jumps, c0=c0,
+             jump_times=np.asarray(cfg.get('jump_index', []), float) * float(cfg.get('delt', 1.0)),
              identity_C=float(max(np.max(np.abs(r['CRg'] + r['CTg'] - r['Cm'])),
                                   np.max(np.abs(r['CRe'] + r['CTe'] - r['Cp'])))),
              identity_M=float(max(np.max(np.abs(r['MRg'] + r['MTg'] - r['Mm'])),
@@ -322,6 +324,10 @@ def _plot(out, r, tmax=None):
             r'$M_{Re}(t)=\langle [W_{PP}^{(m)}(t)-W_{PP}^{(m)}]\,h(-R(t))\,h(S_z(t))\rangle$',
             r'$M_{Te}(t)=\langle [W_{PP}^{(m)}(t)-W_{PP}^{(m)}]\,h(R(t))\,h(S_z(t))\rangle$'),
            colors, r'$M(t)$')
+    for tj in np.atleast_1d(r.get('jump_times', [])):     # when the quantum jumps happen
+        if t.size and t[0] <= tj <= t[-1]:
+            for ax in axs:
+                ax.axvline(tj, color='k', ls='--', lw=1.0)
 
     fig.suptitle(f"n_traj={r['n_traj']}, nbds={r['nbds']}, nblocks={r['nblocks']}, "
                  f"{r['jump_label']}", fontsize=12)

@@ -47,17 +47,20 @@ INITS = [("Deterministic-Init", "Deterministic-Init"), ("Wigner-Init", "Wigner-I
 # MASH (solid line + SE band); MASH-RPMD = every RPMD_GLOB dir, markers by increasing beta
 MASH = ("MASH-Classical", "MASH")
 RPMD_GLOB = "MASH-Quantum-Lambda*"
-RPMD_MARKERS = ["o", "s", "^", "D", "v", "P"]
+RPMD_MARKERS = ["^", "v", "o", "s", "D", "P"]     # by increasing beta: Lambda=1 -> ^, Lambda=3 -> v
 # the max|M| panel: (init tree, method dir)
 M_FROM = ("Wigner-Init", "MASH-Classical")
 # channels, colours as analyze_transmission.py
-CHANNELS = [("Rg", "C2"), ("Tg", "C3"), ("Re", "C1"), ("Te", "C0")]   # green, red, orange, blue
+CHANNELS = [("Rg", "C2"),   # green
+            ("Tg", "C3"),   # red
+            # ("Re", "C1"),   # orange -- hidden (reflection on the excited state, ~0 everywhere)
+            ("Te", "C0")]   # blue
 PLACEHOLDER = "# PLACEHOLDER"
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--root", default=script_dir, help="the Momentum-Scan directory (default: here)")
 ap.add_argument("--rates", default="scan_transmission.txt", help="summary file name in each method dir")
-ap.add_argument("--xlim", type=float, nargs=2, default=None, metavar=("LO", "HI"))
+ap.add_argument("--xlim", type=float, nargs=2, default=[1.9, 30.1], metavar=("LO", "HI"))
 ap.add_argument("--logm", action="store_true", help="log y axis on the max|M| panel")
 ap.add_argument("--out", default="figure.png", help="output png (relative to --root)")
 args = ap.parse_args()
@@ -172,7 +175,7 @@ plt.rcParams.update({
     'legend.frameon': False,
 })
 
-fig, axs = plt.subplots(3, 1, figsize=(16, 14), sharex=True, gridspec_kw={'height_ratios': [3, 3, 2]})
+fig, axs = plt.subplots(3, 1, figsize=(16, 11.5), sharex=True, gridspec_kw={'height_ratios': [3, 3, 2]})
 
 
 def no_data(ax, text):
@@ -196,9 +199,7 @@ for ax, (label, m, r) in zip(axs[:2], panels):
                             markersize=5, linewidth=0.6, elinewidth=1.2, color=col)
     if m is None and not r:
         no_data(ax, f"no {label} MASH / MASH-RPMD data")
-    ax.text(0.99, 0.5, label, transform=ax.transAxes, ha="right", va="center", fontsize=16,
-            bbox=dict(facecolor="white", edgecolor="0.6", boxstyle="round,pad=0.3"))
-    ax.set_ylabel(r"$C_c(t_\mathrm{final})$")
+    ax.set_ylabel(r"$C(t_\mathrm{fin})$")
     ax.set_ylim(-0.03, 1.03)
 
 # --- bottom: max over t of |M_c(t)|, Wigner-Init MASH-Classical
@@ -218,10 +219,8 @@ if mdata is not None and any(f"M{ch}_maxabs" in mdata for ch, _ in CHANNELS):
 else:
     no_data(ax, f"no M data ({os.path.join(*M_FROM)}/{args.rates})")
 ax.axhline(0.0, color="0.7", lw=0.8, ls="--")
-ax.text(0.99, 0.9, f"{M_FROM[0]}, {MASH[1]}", transform=ax.transAxes, ha="right", va="top", fontsize=16,
-        bbox=dict(facecolor="white", edgecolor="0.6", boxstyle="round,pad=0.3"))
-ax.set_ylabel(r"$\max_t\,|M_c(t)|$")
-ax.set_xlabel(r"$P_\mathrm{init}$ (a.u.)")
+ax.set_ylabel("Max MRE")
+ax.set_xlabel(r"$p_\mathrm{init}$ (a.u.)")
 if args.xlim is not None:
     ax.set_xlim(args.xlim)
 
@@ -235,7 +234,7 @@ if any(m is not None for _, m, _ in panels):
 for b in sorted(set(b for _, _, r in panels for b, _ in r)):
     m_handles.append(axs[0].errorbar([], [], [], fmt=marker[b] + "-", markersize=5, linewidth=0.6,
                                      elinewidth=1.2, color="k",
-                                     label=rf"MASH-RPMD $\Lambda=\hbar\sqrt{{2\pi\beta/m}}={lam[b]:.3g}$"))
+                                     label=rf"RP-MASH $\Lambda=\hbar\sqrt{{2\pi\beta/m}}={lam[b]:.3g}$"))
 leg = axs[0].legend(handles=ch_handles, loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=4,
                     handlelength=1.2, borderaxespad=0.2)
 axs[0].add_artist(leg)
@@ -245,8 +244,13 @@ if placeholders:
     fig.suptitle(f"PLACEHOLDER data in {len(placeholders)} method dir(s) (listed in the terminal)",
                  color="red", fontsize=13, y=0.995)
 
+# --- panel labels (a), (b), (c): outside the top-left corner, left of the top y tick label
+for ax, tag in zip(axs, "abc"):
+    ax.annotate(f"({tag})", xy=(0.0, 1.0), xycoords="axes fraction", xytext=(-42, 0),
+                textcoords="offset points", ha="right", va="top", fontsize=16)
+
 fig.tight_layout()
-fig.subplots_adjust(hspace=0.06)        # panels nearly touching, shared x axis
+fig.subplots_adjust(hspace=0.035)       # panels close but not touching, shared x axis
 png = args.out if os.path.isabs(args.out) else os.path.join(args.root, args.out)
 fig.savefig(png)
 print(f"wrote {png}")
