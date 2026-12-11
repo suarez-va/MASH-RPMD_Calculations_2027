@@ -2,7 +2,7 @@
 analyze_transmission.py -- channel-resolved scattering populations C_c(t) for the Tully single avoided
 crossing, and their time-dependent-weight corrections M_c(t), in one streaming pass.  Output is a
 single two-panel figure (analyze_transmission.png), with a dashed black vertical line at every jump time
-jump_index * delt.  Built exactly like analyze_data.py (same input, weights,
+jump_index * delt, and optionally (--exact) the exact DVR-Libra C_c(t) as dotted lines.  Built exactly like analyze_data.py (same input, weights,
 compiled kernel, cached parallel map-reduce, block errors); only the observables differ.
 
 --- the observables --------------------------------------------------------------------------------
@@ -297,7 +297,15 @@ def _panel(ax, t, r, keys, labels, colors, ylabel):
     ax.legend(loc='best', frameon=False, fontsize=9)
 
 
-def _plot(out, r, tmax=None):
+def load_exact(path):
+    """An exact (DVR-Libra) transmission.npz, as 2_collect.py writes it: {time, CRg, CTg, CRe, CTe}, each
+    channel divided by the raw norm(t) (2_collect.py's default renormalization)."""
+    with np.load(path) as z:
+        return dict(time=z['time'].astype(float), p0=float(z['p0']),
+                    **{k: z[k] / z['norm'] for k in ('CRg', 'CTg', 'CRe', 'CTe')})
+
+
+def _plot(out, r, tmax=None, exact=None):
     # imported here, not at module level: compute()'s spawned workers import this module, and none
     # of them plots, so they should not each pay matplotlib's import time
     import matplotlib
@@ -324,6 +332,14 @@ def _plot(out, r, tmax=None):
             r'$M_{Re}(t)=\langle [W_{PP}^{(m)}(t)-W_{PP}^{(m)}]\,h(-R(t))\,h(S_z(t))\rangle$',
             r'$M_{Te}(t)=\langle [W_{PP}^{(m)}(t)-W_{PP}^{(m)}]\,h(R(t))\,h(S_z(t))\rangle$'),
            colors, r'$M(t)$')
+    if exact is not None:                        # exact C_c(t) on the C panel, over the MASH time range
+        from matplotlib.lines import Line2D
+        m = (exact['time'] >= t[0]) & (exact['time'] <= t[-1])
+        for k, c in zip(('CRg', 'CTg', 'CRe', 'CTe'), colors):
+            axs[0].plot(exact['time'][m], exact[k][m], color=c, lw=2.0, ls=':')
+        h, l = axs[0].get_legend_handles_labels()
+        axs[0].legend(h + [Line2D([], [], color='0.3', lw=2.0, ls=':')], l + ['exact (DVR-Libra)'],
+                      loc='best', frameon=False, fontsize=9)
     for tj in np.atleast_1d(r.get('jump_times', [])):     # when the quantum jumps happen
         if t.size and t[0] <= tj <= t[-1]:
             for ax in axs:
@@ -355,6 +371,8 @@ def _main():
                     help='recompute (and re-cache) every unit, ignoring existing partials')
     ap.add_argument('--cache-dir', default=None, help='where the partials live (default: see --no-cache)')
     ap.add_argument('--out',     default='analyze_transmission.png', help='output png')
+    ap.add_argument('--exact',   default=None,
+                    help='an exact DVR-Libra transmission.npz (p0_grid/p0_<v>/) to overlay on the C panel')
     ap.add_argument('--ncores',  type=int, default=None,
                     help='worker processes computing units in parallel (default: the CPUs of the '
                          'SLURM allocation, else 1)')
@@ -369,7 +387,7 @@ def _main():
                     cache=not a.no_cache, refresh=a.refresh, cache_dir=a.cache_dir)
     except RuntimeError as e:
         raise SystemExit(f'[transmission] {e}')
-    _plot(a.out, r, tmax=a.tmax)
+    _plot(a.out, r, tmax=a.tmax, exact=load_exact(a.exact) if a.exact else None)
 
     print(f"[transmission] {path}: n_traj={r['n_traj']} from {r['n_files']} file(s) / {r['n_units']} "
           f"unit(s), nbds={r['nbds']}, nblocks={r['nblocks']}")

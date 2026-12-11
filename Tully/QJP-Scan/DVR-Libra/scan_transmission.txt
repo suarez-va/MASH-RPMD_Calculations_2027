@@ -1,0 +1,13 @@
+# DVR-Libra  (exact quantum dynamics: final C_c(t_final) / norm(t_final), renormalized for the norm drift; norm column = the raw norm; no M -- exact dynamics has no time-dependent weights)
+# nucP_init   t_final factor         CRg         CTg         CRe         CTe      norm
+        7.5     42699     16    0.012516    0.987095    0.000063    0.000327  0.992188
+
+nucP_init = [7.5]
+CRg = [0.012516]
+CRg_err = [0]
+CTg = [0.987095]
+CTg_err = [0]
+CRe = [0.000063]
+CRe_err = [0]
+CTe = [0.000327]
+CTe_err = [0]

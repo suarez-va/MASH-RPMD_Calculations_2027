@@ -47,6 +47,7 @@ Usage (PYTHONPATH=<RP_MASH root>):
     cd Momentum-Scan/MASH-Classical && python ../../scan_transmission.py --ncores 10
     python ../../../scan_transmission.py --ncores 10 --delete-shards     # batch mode, see above
     cd QJP-Scan/jump_2 && python ../../scan_transmission.py --ncores 10  # a QJP-Scan jump set
+                       # (overlays the exact C_c(t) of ../DVR-Libra/p0_grid automatically, see --exact)
 """
 
 import os
@@ -121,13 +122,34 @@ def _config_n_traj(path):
         return int(json.loads(f.attrs['config_json'])['n_traj'])
 
 
-def analyze_point(point_dir, a):
+def exact_grid(method_dir, a):
+    """The exact DVR-Libra p0_grid/ to overlay, or None: --exact if given ('none' turns it off), else a
+    sibling ../DVR-Libra/p0_grid of the method dir if there is one (QJP-Scan/jump_*/ -> QJP-Scan/DVR-Libra)."""
+    if a.exact is not None:
+        return None if a.exact.lower() == 'none' else a.exact
+    g = os.path.join(os.path.dirname(os.path.abspath(method_dir)), 'DVR-Libra', 'p0_grid')
+    return g if os.path.isdir(g) else None
+
+
+def exact_point(grid, value):
+    """The exact C_c(t) at nucP_init = value from grid/p0_<value>/transmission.npz, or None."""
+    if grid is None:
+        return None
+    path = os.path.join(grid, f'p0_{float(value)!r}', SAVED)
+    if not os.path.isfile(path):
+        print(f'[scan]     no exact result {path}: plotted without it', flush=True)
+        return None
+    return analyze_transmission.load_exact(path)
+
+
+def analyze_point(point_dir, a, exact=None):
     """(result dict, 'shards' | 'saved'): from the raw data if it is still there (and the result is
     saved to transmission.npz), else from transmission.npz."""
     path, saved = _source(point_dir), os.path.join(point_dir, SAVED)
     if path is not None and not a.saved_only:
         r = analyze_transmission.compute(path, nblocks=a.nblocks, ncores=a.ncores, refresh=a.refresh)
-        analyze_transmission._plot(os.path.join(point_dir, 'analyze_transmission.png'), r, tmax=a.tmax)
+        analyze_transmission._plot(os.path.join(point_dir, 'analyze_transmission.png'), r, tmax=a.tmax,
+                                   exact=exact)
         r['n_traj_cfg'] = _config_n_traj(path)
         _save_point(saved, r, r['n_traj_cfg'])
         return r, 'shards'
@@ -135,7 +157,7 @@ def analyze_point(point_dir, a):
         r = _load_point(saved)
         png = os.path.join(point_dir, 'analyze_transmission.png')
         if a.replot or not os.path.isfile(png):           # the saved series are all the plot needs
-            analyze_transmission._plot(png, r, tmax=a.tmax)
+            analyze_transmission._plot(png, r, tmax=a.tmax, exact=exact)
         return r, 'saved'
     raise RuntimeError(f'no shards/, data.hdf or {SAVED} in {point_dir}'
                        + (' (--saved-only)' if path is not None else ''))
@@ -171,12 +193,15 @@ def run_method(method_dir, a):
         print(f'[scan] {method_dir}: no nucP_*/ scan points, skipping')
         return
     print(f'\n[scan] ===== {label}: {len(pts)} point(s) =====', flush=True)
+    grid = exact_grid(method_dir, a)
+    if grid is not None:
+        print(f'[scan] overlaying the exact C_c(t) from {grid}', flush=True)
 
     rows = []          # (nucP, n_traj, T, {key: (value, se)})
     for v, d in pts:
         print(f'[scan] --- {os.path.basename(d)}', flush=True)
         try:
-            r, src = analyze_point(d, a)
+            r, src = analyze_point(d, a, exact=exact_point(grid, v))
             if src == 'saved':
                 print(f'[scan]     from {SAVED} (no shards)', flush=True)
             fin = {k: (float(r[k][-1]), float(r[k + '_SE'][-1])) for k in _KEYS}
@@ -237,6 +262,10 @@ def _main():
     ap.add_argument('--replot', action='store_true',
                     help='redraw analyze_transmission.png of points read from transmission.npz (e.g. with a '
                          'new --tmax); without it only a missing png is redrawn')
+    ap.add_argument('--exact', default=None,
+                    help='a DVR-Libra p0_grid/ whose p0_<v>/transmission.npz is overlaid (dotted) on the C '
+                         'panel of point nucP_<v>; default: <method dir>/../DVR-Libra/p0_grid if it exists '
+                         '(QJP-Scan), "none" to turn it off')
     ap.add_argument('-v', '--verbose', action='store_true', help='print tracebacks of failed points')
     a = ap.parse_args()
     for d in a.dirs:

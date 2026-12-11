@@ -40,7 +40,7 @@ CONFIG = {
 
     # ------------------------------------------------------------------ dynamics
     'nbds'              : 1,                     # number of ring-polymer beads
-    'jump_index'        : [2500, 3000],          # THE ONLY LINE THAT CHANGES BETWEEN jump_*/ (step k -> t = k*delt)
+    'jump_index'        : [2900, 2950, 3000],          # THE ONLY LINE THAT CHANGES BETWEEN jump_*/ (step k -> t = k*delt)
     'jump_gap'          : None,                  # Egap trigger off (needs jump_index = [] anyway)
     'full_jump'         : True,
 
@@ -60,7 +60,7 @@ CONFIG = {
     'sigma_init'        : 1.0,                   # wavepacket width (= DVR-Libra sigma): R ~ N(nucR_init, sigma), P ~ N(nucP_init, 1/(2 sigma))
     'nucR_init'         : -10.0,                 # start left of the crossing at R = 0
     'nucP_init_scan'    : [7.5],                 # single point
-    'run_time_factor'   : 5.0,                  # as Momentum-Scan batch 2: 26667 steps at P = 7.5 (> last jump)
+    'run_time_factor'   : 2.0,                  # as Momentum-Scan batch 2: 26667 steps at P = 7.5 (> last jump)
 
     # ------------------------------------------------------------------ integrator
     'delt'              : 1.0,

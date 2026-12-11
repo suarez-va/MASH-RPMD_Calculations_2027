@@ -1,0 +1,52 @@
+# QJP-Scan copy of ../../Momentum-Scan/DVR-Libra (same scripts).
+# Exact quantum dynamics (grid / split-operator Fourier transform) of the Tully 1 model:
+# scan of the incident momentum p0. For every p0 one wavepacket is propagated and the
+# channel-resolved populations C_Rg, C_Tg, C_Re, C_Te at the end of the run are collected.
+#
+# Everything is in atomic units (hbar = 1).
+
+model:                 # V22 = -V11,  V12 = C*exp(-D*x^2)
+  form: tanh           # "tanh": V11 = A*tanh(B*x)  (= RP_MASH tully_1ac, what the MASH runs use)
+                       # "exp":  V11 = A*(1-exp(-B*x)) x>0, -A*(1-exp(B*x)) x<0  (libra's / Tully's original)
+  A: 0.01
+  B: 1.6
+  C: 0.005
+  D: 1.0
+
+wavepacket:            # psi(x,0) ~ exp(-(x-x0)^2 / (4 sigma^2)) * exp(i p0 x)
+  mass: 2000.0
+  x0: -10.0            # initial position, left of the crossing at x = 0
+  sigma: 1.0           # std. dev. of |psi|^2 in x (same for every p0)
+  representation: diabatic   # "diabatic" or "adiabatic"
+  state: 0             # initial state index (diabatic 0 = lower adiabatic state for x << 0)
+
+scan:                  # incident momenta p0 and run length, one batch at a time (comment the others out)
+                       # run length t_final = run_time_factor * m |x0 - x_split| / p0 (free-particle
+                       # crossing time, the same definition as the MASH runs' n_steps)
+
+  # QJP-Scan: the exact result does not depend on jump_index, so this ONE dir serves every
+  # ../jump_*/ dir.  p0 = 7.5 was copied from ../../Momentum-Scan/DVR-Libra/p0_grid/p0_7.5 (its batch 2
+  # run, run_time_factor 16): it needs more memory than the local machine has.  Add momenta here as
+  # the jump_*/ configs get them.
+  p0: [7.5]
+  run_time_factor: 16
+
+grid:                  # FFT grid: fixed spacing, box sized per point by run_dvr_point.box()
+  dx: 0.001             # k_max = pi/dx = 62.8: converged (<~1e-4) for p0 + 3 < k_max, i.e. every p0 <= 30
+  n_sigma: 6           # buffer: momenta up to p0 + n_sigma/(2 sigma), positions n_sigma*sigma beyond the fronts
+  edge_frac: 0.05      # keep the packet out of the outer edge_frac of the box on each side (the edge check)
+
+dyn:
+  method: split-operator   # the only propagator implemented in libra's exact_torch solver
+  dt: 1.00              # split-operator step (1.0 checked to agree within 1e-4)
+  save_every: 5       # keep a snapshot every this many steps
+  max_snapshots: 1000   # long runs widen save_every so no more snapshots than this are stored
+  num_threads: 1       # cores per scan point (local: taskset block)
+  # nsteps is not set here: run_dvr_point.py takes it from scan.run_time_factor (see scan:).
+
+analysis:
+  x_split: 0.0         # x > x_split counts as transmitted, x < x_split as reflected
+
+runtime:
+  ncores: 10            # local only: TOTAL cores; runs ncores // num_threads points at once
+  grid_dir: p0_grid    # output directory (relative to this folder)
