@@ -16,7 +16,7 @@ CONFIG = {
     'slurm': {
         'max_tasks'     : 250,
         'job_name'      : 'MASHRPMD',
-        'time'          : '39:00:00',
+        'time'          : '99:00:00',
         'cpus_per_task' : 10,
         'max_concurrent': None,
         'partition'     : None,
@@ -50,10 +50,10 @@ CONFIG = {
     'delt'              : 2e-4,
     'intype'            : 'spin_magnus_adaptive',
     'langevin'          : 'generalized',
-    'langevin_params'   : {'gamma': 4.0, 'Tmem': 13.6, 'Tfluc': 45.0},
+    'langevin_params'   : {'gamma': 4.0, 'Tmem': 13.6, 'Tfluc': 100.0},
     'therm_epsil'       : -100.0,
     'therm_log10_delta' : -7.0,
     'therm_time'        : 25.0,
     'traj_time'         : 20.0,
-    'Nprint'            : 500,  
+    'Nprint'            : 2500,  
 }
