@@ -9,7 +9,9 @@ Per method dir it prints a table and copy-pasteable arrays, and saves both to <m
     rate        = [1.234e-05, ...]
     rate_err    = [2.1e-07, ...]
 
-BO vs MASH is taken from the method dir's config.py (dynamics == 'bo').  The per-unit partials
+BO vs MASH is taken from the method dir's config.py (dynamics == 'bo').  MASH only: --bead-avg
+bead-averages each <...> term whole instead of using the centroid (see analyze_rate.py); its PNGs,
+saved partials and summary get a _bavg suffix (scan_rates_bavg.txt, rate_bavg.npz, ...).  The per-unit partials
 are cached as usual (<shards>_partials/), so a re-run only does the new shards.
 
 Every point also saves its per-unit partials -- MASH: <point>/rate.npz (rate_nojump.npz with
@@ -91,7 +93,7 @@ def analyze_point(point_dir, is_bo, a):
                   refresh=a.refresh, save_blocks=a.save_blocks)
     if a.compact:                       # old per-unit saved files -> the small block layout, in place
         mod = analyze_bo_rate if is_bo else analyze_rate
-        names = [mod.SAVED] if is_bo else list(mod.SAVED.values())
+        names = [mod.SAVED] if is_bo else list(mod.SAVED.values()) + list(mod.SAVED_BAVG.values())
         for name in names:
             p = os.path.join(point_dir, name)
             if os.path.isfile(p):
@@ -106,11 +108,12 @@ def analyze_point(point_dir, is_bo, a):
         elif a.delete_shards:
             analyze_bo_rate.delete_shards(point_dir, r, tag='[scan]    ')
         return r
-    r, src = analyze_rate.analyze_point(point_dir, w0_only=a.w0_only, saved_only=a.saved_only, **common)
-    out = 'analyze_rate_nojump.png' if a.w0_only else 'analyze_rate.png'
+    r, src = analyze_rate.analyze_point(point_dir, w0_only=a.w0_only, saved_only=a.saved_only,
+                                        bead_avg=a.bead_avg, **common)
+    out = 'analyze_rate' + ('_nojump' if a.w0_only else '') + ('_bavg' if a.bead_avg else '') + '.png'
     analyze_rate._plot(os.path.join(point_dir, out), r, tmax=a.tmax)
     if src == 'saved':
-        print(f'[scan]     from {os.path.basename(analyze_rate.saved_path(point_dir, a.w0_only))} '
+        print(f'[scan]     from {os.path.basename(analyze_rate.saved_path(point_dir, a.w0_only, a.bead_avg))} '
               f'(no raw data)', flush=True)
     elif a.delete_shards:
         analyze_rate.delete_shards(point_dir, r, common, tag='[scan]    ')
@@ -130,6 +133,9 @@ def run_method(method_dir, a):
         print(f'[scan] {method_dir}: no delta_1e*/ or epsil_*/ scan points, skipping')
         return
     print(f'\n[scan] ===== {label} ({"BO" if is_bo else "MASH"}): {len(pts)} point(s) =====', flush=True)
+    if is_bo and a.bead_avg:
+        print('[scan] --bead-avg is MASH only: skipping this BO dir (run it without --bead-avg)', flush=True)
+        return
 
     rows = []
     for v, key, d in pts:
@@ -152,7 +158,8 @@ def run_method(method_dir, a):
             rows.append((v, 0, np.nan, np.nan, np.nan, 'FAILED'))
 
     key = pts[0][1]
-    lines = [f'# {label}  ({"BO" if is_bo else "MASH"}{", w0-only" if a.w0_only and not is_bo else ""}, '
+    lines = [f'# {label}  ({"BO" if is_bo else "MASH"}{", w0-only" if a.w0_only and not is_bo else ""}'
+             f'{", bead-average" if a.bead_avg and not is_bo else ""}, '
              f'nblocks={a.nblocks}, fit [{a.fitmin:g},{a.fitmax:g}])',
              f'# {key:>11s} {"n_traj":>9s} {"m_bar":>14s} {"sigma_m":>14s} {"m_full":>14s}  warn']
     for v, n, m, s, mf, w in rows:
@@ -180,6 +187,8 @@ def _main():
     ap.add_argument('--fitmax',  type=float, default=15.0, help='fit window end (default 15)')
     ap.add_argument('--tmax',    type=float, default=None, help='truncate the PLOTS to t <= tmax')
     ap.add_argument('--w0-only', action='store_true', help='MASH only: no-jump baseline (W^(0))')
+    ap.add_argument('--bead-avg', action='store_true',
+                    help='MASH only: bead-average each <...> term whole instead of the centroid convention')
     ap.add_argument('--refresh', action='store_true', help='recompute every cached partial')
     ap.add_argument('--out',     default='scan_rates.txt', help='summary file name in each method dir')
     ap.add_argument('--delete-shards', action='store_true',
@@ -194,8 +203,8 @@ def _main():
                     help='analyse the saved .npz even where the shards still exist')
     ap.add_argument('-v', '--verbose', action='store_true', help='print tracebacks of failed points')
     a = ap.parse_args()
-    if a.w0_only and a.out == 'scan_rates.txt':
-        a.out = 'scan_rates_nojump.txt'
+    if a.out == 'scan_rates.txt':
+        a.out = 'scan_rates' + ('_nojump' if a.w0_only else '') + ('_bavg' if a.bead_avg else '') + '.txt'
     for d in a.dirs:
         if os.path.basename(os.path.normpath(d)).startswith('__'):    # __pycache__ from a glob
             continue

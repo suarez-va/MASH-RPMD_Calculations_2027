@@ -36,9 +36,11 @@ M_+- analyze_data.py's:
 --- input, parallelism, cache, error bars, no-jump runs ---------------------------------------------
 
 All exactly as in analyze_data.py: --file takes a shard directory or a data.hdf; the input is cut
-into units of at most --unit-rows trajectories, each reduced by one compiled pass (_accumulate) on
---ncores workers (default: the CPUs of the SLURM allocation, else 1) and cached in
-<file>_partials/transmission_v2/; the SE is over --nblocks contiguous groups of whole units; a run without
+into units of at most --unit-rows trajectories (raised so there are at most --max-units units: a huge
+run gets one unit per shard, keeping the number of cache files under a cluster quota), each reduced
+slab by slab by one compiled pass (_accumulate) on --ncores workers (default: the CPUs of the SLURM
+allocation, else 1) and cached in <file>_partials/transmission_v2/ (one .npz per unit); the SE is over
+--nblocks contiguous groups of whole units; a run without
 /weights (an OLD run made without Tjump) is the Tjump -> infinity limit with c0 inferred from
 S_z(0) (--c0 overrides).  Current runs always write /weights, so a jump_index=[] run has one row per
 trajectory, with c0 stored, and goes through the ordinary path.
@@ -166,27 +168,47 @@ def _accumulate(R, Sz, tab, cnt, time, jumps):
     return tot, n_jumps, le0, ge0
 
 
-def _unit_partial(path, lo, hi, jumps, time):
+SLAB = 4096          # rows read and reduced at once inside a unit: bounds a worker's memory
+
+
+def _unit_partial(path, lo, hi, jumps, time, slab=SLAB):
     """
     MAP step, run in a worker: the partial sums of rows lo..hi of one file (a shard or a data.hdf).
-    workflow.map_cached caches the result per unit, so a unit is reduced once.
+    workflow.map_cached caches the result per unit, so a unit is reduced once. The rows are read
+    and reduced `slab` at a time, so a unit can be a whole 1e5-trajectory shard in ~100 MB.
+    Also returns the seconds spent reading (t_read) and in the compiled kernel (t_acc).
     """
+    import time as _time
+    tot = np.zeros((12, time.size))
+    n_jumps, le0, ge0 = 0, True, True
+    t_read = t_acc = 0.0
     with open_readonly(path) as f:                     # no lock: never blocks a running writer
         if not np.array_equal(f['time'][:], time):
             raise ValueError(f'{path}: time grid differs from the rest of the run')
         if ('weights' in f) != jumps:
             raise ValueError(f'{path}: /weights is {"missing" if jumps else "present"}, unlike the '
                              f'first file -- these files come from different runs')
-        R  = np.ascontiguousarray(f['nucR'][lo:hi, :, :, 0], dtype=np.float64)  # (s, T, nbds)
-        Sz = np.ascontiguousarray(f['mapSz'][lo:hi], dtype=np.float64)          # (s, T, nbds)
-        if jumps:
-            tab = np.ascontiguousarray(f['weights'][lo:hi], dtype=np.float64)  # (s, R, 15)
-            cnt = np.ascontiguousarray(f['n_weights'][lo:hi], dtype=np.int64)
-        else:
-            tab = np.zeros((hi - lo, 1, 15)); cnt = np.ones(hi - lo, dtype=np.int64)
-    tot, n_jumps, le0, ge0 = _accumulate(R, Sz, tab, cnt, time, jumps)
+        for a in range(lo, hi, slab):
+            b = min(a + slab, hi)
+            t0 = _time.perf_counter()
+            R  = np.ascontiguousarray(f['nucR'][a:b, :, :, 0], dtype=np.float64)  # (s, T, nbds)
+            Sz = np.ascontiguousarray(f['mapSz'][a:b], dtype=np.float64)          # (s, T, nbds)
+            if jumps:
+                tab = np.ascontiguousarray(f['weights'][a:b], dtype=np.float64)  # (s, R, 15)
+                cnt = np.ascontiguousarray(f['n_weights'][a:b], dtype=np.int64)
+            else:
+                tab = np.zeros((b - a, 1, 15)); cnt = np.ones(b - a, dtype=np.int64)
+            t1 = _time.perf_counter()
+            part, nj, l0, g0 = _accumulate(R, Sz, tab, cnt, time, jumps)
+            t_acc += _time.perf_counter() - t1
+            t_read += t1 - t0
+            tot += part
+            n_jumps += nj
+            le0 = le0 and l0
+            ge0 = ge0 and g0
     return dict(n=np.int64(hi - lo), tot=tot, n_jumps=np.int64(n_jumps),
-                sz0_le0=np.bool_(le0), sz0_ge0=np.bool_(ge0))
+                sz0_le0=np.bool_(le0), sz0_ge0=np.bool_(ge0),
+                t_read=np.float64(t_read), t_acc=np.float64(t_acc))
 
 
 def default_cache_dir(path):
@@ -197,15 +219,35 @@ def default_cache_dir(path):
     return os.path.join(base + '_partials', _VERSION)
 
 
-def compute(path, nblocks=None, slab=None, c0=None, ncores=None, unit_rows=1000,
-            cache=True, refresh=False, cache_dir=None):
+def compute(path, nblocks=None, slab=None, c0=None, ncores=None, unit_rows=1000, max_units=10000,
+            cache=True, refresh=False, cache_dir=None, task=None):
     """
     REDUCE step, as analyze_data.compute: `path` is split into units of at most unit_rows rows of
-    one file, every unit is reduced by _unit_partial on `ncores` workers or read back from the cache,
-    and the partials are added up. The error-bar blocks are nblocks contiguous groups of whole
-    units. (slab is accepted for backward compatibility and ignored.)
+    one file -- raised so there are at most max_units units, i.e. cached partial files (a huge run
+    gets one unit per shard) -- every unit is reduced by _unit_partial on `ncores` workers or read
+    back from the cache, and the partials are added up. The error-bar blocks are nblocks contiguous
+    groups of whole units. (slab is accepted for backward compatibility and ignored.)
+
+    task=(i, N): FILL-ONLY mode for a SLURM array -- reduce just the i-th of N contiguous slices of
+    the units into the cache and return None (no result). Once all N have run, a plain compute()
+    reads every unit from the cache.
     """
-    units = plan_units(path, unit_rows)
+    units = plan_units(path, unit_rows, max_units=max_units)
+    if units:
+        unit_rows = max(u.hi - u.lo for u in units)       # the size actually used, for the report
+    all_units = units
+    if task is not None:
+        i, n = task
+        if not (0 <= i < n):
+            raise ValueError(f'task {i}/{n}: need 0 <= i < N')
+        if not cache:
+            raise ValueError('fill-only mode (task) is pointless without the cache')
+        units = list(np.array_split(np.arange(len(all_units)), n)[i])
+        units = [all_units[j] for j in units]
+        print(f'[transmission] fill-cache task {i}/{n}: units {len(units)} of {len(all_units)}',
+              flush=True)
+        if not units:
+            return None
     with open_readonly(units[0].file) as f:
         time = f['time'][:]
         cfg  = json.loads(f.attrs['config_json'])
@@ -239,6 +281,16 @@ def compute(path, nblocks=None, slab=None, c0=None, ncores=None, unit_rows=1000,
         print(f'[transmission] WARNING: {note}', flush=True)
     if ncores == 1 and why == 'not inside a SLURM job' and st['computed'] + st['in_progress'] > 1:
         print('[transmission] NOTE: computed on ONE core. Pass --ncores N to use N cores.', flush=True)
+    if st['computed'] + st['in_progress']:            # where the worker time went (this run only)
+        fresh = [p for p, u in zip(parts, units) if p is not None and 't_read' in p]
+        tr = sum(float(p['t_read']) for p in fresh)
+        ta = sum(float(p['t_acc']) for p in fresh)
+        if tr + ta > 0:
+            print(f'[transmission] worker time: reading HDF5 {tr / 3600:.3g} core-h ({100 * tr / (tr + ta):.0f}%), '
+                  f'kernel {ta / 3600:.3g} core-h  (includes cached units\' stored timings)', flush=True)
+    if task is not None:
+        print(f'[transmission] fill-cache task {task[0]}/{task[1]} done', flush=True)
+        return None
 
     used = [p for p in parts if p is not None]
     n_units = len(used)
@@ -363,6 +415,9 @@ def _main():
     ap.add_argument('--unit-rows', type=int, default=1000,
                     help='trajectories per unit of work / cached partial (default 1000); the '
                          'error-bar blocks are groups of whole units')
+    ap.add_argument('--max-units', type=int, default=10000,
+                    help='at most this many units / cached partial files (default 10000): a bigger run '
+                         'gets bigger units, up to one per shard, to stay under a cluster file quota')
     ap.add_argument('--slab',    type=int, default=None, help=argparse.SUPPRESS)   # superseded by units
     ap.add_argument('--no-cache', action='store_true',
                     help='neither read nor write the per-unit partials (default: cache them in '
@@ -384,7 +439,7 @@ def _main():
 
     try:
         r = compute(path, nblocks=a.nblocks, c0=a.c0, ncores=a.ncores, unit_rows=a.unit_rows,
-                    cache=not a.no_cache, refresh=a.refresh, cache_dir=a.cache_dir)
+                    max_units=a.max_units, cache=not a.no_cache, refresh=a.refresh, cache_dir=a.cache_dir)
     except RuntimeError as e:
         raise SystemExit(f'[transmission] {e}')
     _plot(a.out, r, tmax=a.tmax, exact=load_exact(a.exact) if a.exact else None)

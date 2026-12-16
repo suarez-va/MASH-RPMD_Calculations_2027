@@ -14,7 +14,21 @@ Per method dir it prints a table and copy-pasteable arrays, and saves both to <m
     MRg_maxabs = [...]    MRg_maxabs_err = [...]      (max over t of |M_Rg(t)|, SE at that t)
     ... likewise MTg, MRe, MTe
 
-The per-unit partials are cached as usual (<shards>_partials/), so a re-run only does new shards.
+The per-unit partials are cached as usual (<shards>_partials/, at most --max-units files per point --
+one per shard for a huge run), so a re-run only does new shards.
+
+--- huge runs: the analysis as a SLURM array (--write-sbatch) --------------------------------------
+
+One node reading 1e9 trajectories takes most of a day. The partials cache lets N jobs share it: task i
+of N (--fill-cache i/N) reduces only its own contiguous slice of every point's units into the cache
+and writes nothing else; a final plain run then finds every unit cached and only adds them up, plots
+and writes transmission.npz / scan_transmission.txt. From the method dir:
+
+    python ../../scan_transmission.py --write-sbatch 50       # analyze_array.sh + analyze_final.sh
+    jid=$(sbatch --parsable analyze_array.sh) && sbatch --dependency=afterok:$jid analyze_final.sh
+
+The two scripts take account, time, cpus_per_task, mem and the conda lines from the run's config.py
+`slurm` block. Add --delete-shards next to --write-sbatch to put it in analyze_final.sh.
 
 --- running the scan in batches (shards deleted between batches) ---------------------------------
 
@@ -47,6 +61,7 @@ Usage (PYTHONPATH=<RP_MASH root>):
     cd Momentum-Scan/MASH-Classical && python ../../scan_transmission.py --ncores 10
     python ../../../scan_transmission.py --ncores 10 --delete-shards     # batch mode, see above
     cd QJP-Scan/jump_2 && python ../../scan_transmission.py --ncores 10  # a QJP-Scan jump set
+    python ../../scan_transmission.py --write-sbatch 50                  # huge run: array + final job
                        # (overlays the exact C_c(t) of ../DVR-Libra/p0_grid automatically, see --exact)
 """
 
@@ -147,7 +162,8 @@ def analyze_point(point_dir, a, exact=None):
     saved to transmission.npz), else from transmission.npz."""
     path, saved = _source(point_dir), os.path.join(point_dir, SAVED)
     if path is not None and not a.saved_only:
-        r = analyze_transmission.compute(path, nblocks=a.nblocks, ncores=a.ncores, refresh=a.refresh)
+        r = analyze_transmission.compute(path, nblocks=a.nblocks, ncores=a.ncores, refresh=a.refresh,
+                                         unit_rows=a.unit_rows, max_units=a.max_units)
         analyze_transmission._plot(os.path.join(point_dir, 'analyze_transmission.png'), r, tmax=a.tmax,
                                    exact=exact)
         r['n_traj_cfg'] = _config_n_traj(path)
@@ -179,6 +195,105 @@ def delete_shards(point_dir, r):
             gone.append(name + '/')
     if gone:
         print(f"[scan]     deleted {' and '.join(gone)} (result kept in {SAVED})", flush=True)
+
+
+def fill_cache(method_dir, a, task):
+    """--fill-cache: reduce task i of N's slice of every point's units into the cache. Writes no
+    transmission.npz, png or summary, and deletes nothing."""
+    pts = scan_points(method_dir)
+    print(f'\n[scan] ===== {os.path.basename(os.path.abspath(method_dir))}: fill-cache task '
+          f'{task[0]}/{task[1]}, {len(pts)} point(s) =====', flush=True)
+    for v, d in pts:
+        path = _source(d)
+        if path is None:
+            print(f'[scan] --- {os.path.basename(d)}: no shards/ or data.hdf, skipped', flush=True)
+            continue
+        print(f'[scan] --- {os.path.basename(d)}', flush=True)
+        analyze_transmission.compute(path, ncores=a.ncores, refresh=a.refresh, unit_rows=a.unit_rows,
+                                     max_units=a.max_units, task=task)
+
+
+def _parse_task(spec):
+    """'i/N' or 'auto/N' (i = $SLURM_ARRAY_TASK_ID) -> (i, N)."""
+    try:
+        i, n = spec.split('/')
+        if i == 'auto':
+            i = os.environ['SLURM_ARRAY_TASK_ID']
+        i, n = int(i), int(n)
+    except KeyError:
+        raise SystemExit('--fill-cache auto/N needs $SLURM_ARRAY_TASK_ID (run it inside the array job)')
+    except ValueError:
+        raise SystemExit(f'--fill-cache takes i/N or auto/N, got {spec!r}')
+    if not (n >= 1 and 0 <= i < n):
+        raise SystemExit(f'--fill-cache {spec}: need 0 <= i < N')
+    return i, n
+
+
+_SBATCH = """#!/bin/bash
+#SBATCH --job-name={job}
+{array}#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task={cpus}
+#SBATCH --time={time}
+#SBATCH --output={logdir}/{stem}.out
+#SBATCH --error={logdir}/{stem}.err
+{extra}
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+
+export PYTHONPATH={rp_mash}:$PYTHONPATH
+cd {method_dir}
+{extra_cmds}
+{python} {script} . --ncores {cpus} --nblocks {nblocks} --max-units {max_units} --unit-rows {unit_rows} {flags}
+"""
+
+
+def write_sbatch(method_dir, a, n):
+    """--write-sbatch N: analyze_array.sh (N fill-cache tasks) + analyze_final.sh (the combine), with
+    the SLURM settings of the run's own config.py. Returns the two paths."""
+    from workflow import load_config
+    import workflow
+    method_dir = os.path.abspath(method_dir)
+    cfgp = os.path.join(method_dir, 'config.py')
+    if not os.path.isfile(cfgp):
+        raise SystemExit(f'--write-sbatch: no config.py in {method_dir} (needed for the SLURM settings)')
+    sl = load_config(cfgp).get('slurm', {})
+    if sl.get('mem') and sl.get('mem_per_cpu'):
+        raise SystemExit('config slurm block sets both mem and mem_per_cpu; keep one')
+    extra = [f'#SBATCH --{k}={sl[k]}' for k in ('partition', 'account', 'qos') if sl.get(k)]
+    extra += [f'#SBATCH --mem={sl["mem"]}'] if sl.get('mem') else []
+    extra += [f'#SBATCH --mem-per-cpu={sl["mem_per_cpu"]}'] if sl.get('mem_per_cpu') else []
+    extra += [r if r.startswith('#SBATCH') else f'#SBATCH {r}' for r in sl.get('extra_directives', [])]
+    logdir = os.path.join(method_dir, 'analysis_logs')
+    os.makedirs(logdir, exist_ok=True)
+    common = dict(cpus=int(sl.get('cpus_per_task', 1) or 1), time=sl.get('time', '01:00:00'),
+                  logdir=logdir, extra='\n'.join(extra), method_dir=method_dir,
+                  rp_mash=os.path.dirname(os.path.dirname(os.path.abspath(workflow.__file__))),
+                  extra_cmds='\n'.join(sl.get('extra_commands', [])), python=sl.get('python', 'python'),
+                  script=os.path.abspath(__file__), nblocks=a.nblocks, max_units=a.max_units,
+                  unit_rows=a.unit_rows)
+    job = sl.get('job_name', 'scan')
+    throttle = f"%{sl['max_concurrent']}" if sl.get('max_concurrent') else ''
+    texts = {
+        'analyze_array.sh': _SBATCH.format(job=f'{job}_fill', array=f'#SBATCH --array=0-{n - 1}{throttle}\n',
+                                           stem='fill_%a', flags=f'--fill-cache auto/{n}', **common),
+        'analyze_final.sh': _SBATCH.format(job=f'{job}_final', array='', stem='final',
+                                           flags='--delete-shards' if a.delete_shards else '', **common),
+    }
+    paths = []
+    for name, text in texts.items():
+        p = os.path.join(method_dir, name)
+        with open(p, 'w') as f:
+            f.write(text)
+        os.chmod(p, 0o755)
+        paths.append(p)
+        print(f'[scan] wrote {p}')
+    print(f'[scan] {n} fill-cache tasks x {common["cpus"]} cpus, then one combine job'
+          + ('  (analyze_final.sh WILL delete the shards of complete points)' if a.delete_shards else ''))
+    print(f'[scan] submit with:\n    cd {method_dir}\n'
+          f'    jid=$(sbatch --parsable analyze_array.sh) && sbatch --dependency=afterok:$jid analyze_final.sh')
+    return paths
 
 
 def _fmt_list(xs, fmt):
@@ -266,12 +381,33 @@ def _main():
                     help='a DVR-Libra p0_grid/ whose p0_<v>/transmission.npz is overlaid (dotted) on the C '
                          'panel of point nucP_<v>; default: <method dir>/../DVR-Libra/p0_grid if it exists '
                          '(QJP-Scan), "none" to turn it off')
+    ap.add_argument('--unit-rows', type=int, default=1000,
+                    help='trajectories per unit of work / cached partial (default 1000), raised by --max-units')
+    ap.add_argument('--max-units', type=int, default=10000,
+                    help='at most this many units / cache files per point (default 10000): a huge run gets '
+                         'one unit per shard, under a cluster file quota')
+    ap.add_argument('--fill-cache', metavar='i/N', default=None,
+                    help='SLURM-array mode: only reduce slice i of N of every point into the cache (auto/N: '
+                         'i = $SLURM_ARRAY_TASK_ID); writes no result and deletes nothing')
+    ap.add_argument('--write-sbatch', type=int, metavar='N', default=None,
+                    help='write analyze_array.sh (N --fill-cache tasks) and analyze_final.sh (the combine) '
+                         'into each method dir, from its config.py slurm block, and exit')
     ap.add_argument('-v', '--verbose', action='store_true', help='print tracebacks of failed points')
     a = ap.parse_args()
+    if a.fill_cache and (a.delete_shards or a.write_sbatch is not None):
+        raise SystemExit('--fill-cache cannot be combined with --delete-shards or --write-sbatch')
+    if a.write_sbatch is not None and a.write_sbatch < 1:
+        raise SystemExit('--write-sbatch N needs N >= 1')
+    task = _parse_task(a.fill_cache) if a.fill_cache else None
     for d in a.dirs:
         if os.path.basename(os.path.normpath(d)).startswith('__'):     # __pycache__ from a glob
             continue
-        run_method(d, a)
+        if a.write_sbatch is not None:
+            write_sbatch(d, a, a.write_sbatch)
+        elif task is not None:
+            fill_cache(d, a, task)
+        else:
+            run_method(d, a)
 
 
 if __name__ == '__main__':

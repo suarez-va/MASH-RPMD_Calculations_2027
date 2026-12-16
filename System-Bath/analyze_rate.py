@@ -69,8 +69,16 @@ W_AB^(m)(t)  time-dependent (as workflow.expand_weights_t), finished here from w
              it has NaN there: fine without jumps (or with --w0-only), an error with them.  Since W^(0)(0) = W^(0), M_2(0) = 0 -- up to ~1e-10, because W^(0)(0)
              is built from mapSz.dat and W^(0) from weights.dat, each rounded to 8 digits.
 
-Beads: K, D at the centroid Rbar; Sx the bead mean; sgn(Sz) the bead mean of sign(Sz); the |Sz(t)|
-inside the weights the |bead mean|.  For nbds == 1 every convention coincides.
+Beads (default, centroid): K, D at the centroid Rbar; Sx the bead mean; sgn(Sz) the bead mean of
+sign(Sz); the |Sz(t)| inside the weights the |bead mean|.  For nbds == 1 every convention coincides.
+
+--bead-avg instead bead-averages each <...> term WHOLE, bead b paired across time:
+    < C0 W_CC Ct >  ->  < W_CC (1/nbds) sum_b D(R_b(0)) Sx_b(0) D(R_b(t)) Sx_b(t) >
+and likewise for the other three terms (P0_b = 1 + K(R_b(0)) sgn(Sz_b(0)), Pt_b = 1 - K(R_b(t)) sgn(Sz_b(t)),
+...).  The weights stay trajectory-level, as mash_rpmd builds them (from bead-mean spins).  P1 + P2 is
+still conserved exactly and P2(0) agrees with the centroid in expectation (K_b^2 + D_b^2 = 1 per bead).
+Its partials are cached separately and saved as rate_bavg.npz / rate_nojump_bavg.npz; --delete-shards
+saves both estimators before deleting.
 
 --w0-only ignores every jump (W^(m) -> W^(0), W^(m)(t) -> W^(0)(t)): the no-jump baseline curve.
 
@@ -189,7 +197,13 @@ from workflow import plan_units, map_cached, ncores_source, open_readonly   # ca
 _VERSION = 'rate_v1'
 
 _TERMS = ('+P0 W_PP Pt', '-C0 W_CP Pt', '+P0 W_PC Ct', '-C0 W_CC Ct')
-SAVED = {False: 'rate.npz', True: 'rate_nojump.npz'}     # per-point saved partials, by w0_only
+SAVED = {False: 'rate.npz', True: 'rate_nojump.npz'}     # per-point saved partials, by w0_only (centroid)
+SAVED_BAVG = {False: 'rate_bavg.npz', True: 'rate_nojump_bavg.npz'}   # the same, --bead-avg
+
+
+def saved_name(w0_only=False, bead_avg=False):
+    """File name of a point's saved partials for one (w0_only, bead_avg) variant."""
+    return (SAVED_BAVG if bead_avg else SAVED)[bool(w0_only)]
 
 
 def jump_label(cfg):
@@ -213,7 +227,7 @@ def block_sem_from_means(block_means, n_blocks):
 
 
 @njit(cache=True)
-def _accumulate(R, Sz, Sx, tab, cnt, time, prm, full):
+def _accumulate(R, Sz, Sx, tab, cnt, time, prm, full, bavg=False):
     """
     The partial sums of one unit of trajectories, in one compiled pass over trajectories x times
     (no dense weight arrays). Per trajectory k and time t, with m = #{jumps with t_jump <= t}
@@ -230,6 +244,12 @@ def _accumulate(R, Sz, Sx, tab, cnt, time, prm, full):
     stays 0. prm = (kvec, epsil, lbd, delta). Returns tot (8, T) -- the four terms of P_2 (constant
     weights), then of P_2' (time-dependent weights), in _TERMS order, each with its 1/4 -- the
     number of jumps, and whether every Sz(0) is <= 0 / >= 0.
+
+    bavg = False (production default): K, D at the centroid, sgn(Sz) and Sx bead means.
+    bavg = True: each term's nuclear/spin product is bead-averaged WHOLE, bead b paired across time,
+        e.g. < C0 W_CC Ct > -> < W_CC (1/nb) sum_b D(R_b(0)) Sx_b(0) D(R_b(t)) Sx_b(t) >.
+        The weights stay trajectory-level (mash_rpmd builds them from bead-mean spins), as does
+        the |Sz(t)| inside W^(m)(t).
     """
     n, T, nb = Sz.shape
     kvec = prm[0]; epsil = prm[1]; lbd = prm[2]; delta = prm[3]
@@ -238,12 +258,60 @@ def _accumulate(R, Sz, Sx, tab, cnt, time, prm, full):
     n_jumps = 0
     le0 = True
     ge0 = True
+    P0b = np.zeros(nb); C0b = np.zeros(nb)
     for k in range(n):
         c = cnt[k]
         n_jumps += c - 1                             # row 0 is the t=0 sample, not a jump
         m = 0
         P0 = 0.0; C0 = 0.0
         for t in range(T):
+            if bavg:
+                # bead sums of the four nuclear/spin products, P0_b Pt_b, C0_b Pt_b, P0_b Ct_b, C0_b Ct_b
+                sz = 0.0; xPP = 0.0; xCP = 0.0; xPC = 0.0; xCC = 0.0
+                for b in range(nb):
+                    z = Sz[k, t, b]
+                    sz += z
+                    kap_b = slope * R[k, t, b] + epsil / 2.0
+                    nrm_b = np.sqrt(kap_b**2 + delta**2)
+                    Kb = kap_b / nrm_b; Db = delta / nrm_b
+                    sgb = np.sign(z); sxb = Sx[k, t, b]
+                    if t == 0:
+                        P0b[b] = 1.0 + Kb * sgb
+                        C0b[b] = Db * sxb
+                    Ptb = 1.0 - Kb * sgb
+                    Ctb = Db * sxb
+                    xPP += P0b[b] * Ptb; xCP += C0b[b] * Ptb
+                    xPC += P0b[b] * Ctb; xCC += C0b[b] * Ctb
+                sz /= nb; xPP /= nb; xCP /= nb; xPC /= nb; xCC /= nb
+                asz = np.abs(sz)
+                if t == 0:
+                    le0 = le0 and sz <= 0.0
+                    ge0 = ge0 and sz >= 0.0
+                while m + 1 < c and tab[k, m + 1, 0] <= time[t]:
+                    m += 1
+                W_PP = tab[k, m, 2]; W_CP = tab[k, m, 3]; W_PC = tab[k, m, 4]; W_CC = tab[k, m, 5]
+                if m == 0:
+                    Wt_PP = tab[k, 0, 3] * asz
+                    Wt_CP = tab[k, 0, 3]
+                    Wt_PC = tab[k, 0, 4]
+                    Wt_CC = tab[k, 0, 5]
+                else:
+                    dot = (tab[k, m, 13] * tab[k, m, 6] + tab[k, m, 14] * tab[k, m, 7]) if full else 0.0
+                    fac = 1.0 + np.sign(tab[k, m, 1] * tab[k, m, 8])
+                    Wt_PP = dot * tab[k, m, 11] + asz * fac * tab[k, m, 9]
+                    Wt_CP = dot * tab[k, m, 12] + asz * fac * tab[k, m, 10]
+                    Wt_PC = 1.5 * dot * tab[k, m, 11] + fac * tab[k, m, 9]
+                    Wt_CC = 1.5 * dot * tab[k, m, 12] + fac * tab[k, m, 10]
+                tot[0, t] += 0.25 * W_PP * xPP
+                tot[1, t] -= 0.25 * W_CP * xCP
+                tot[2, t] += 0.25 * W_PC * xPC
+                tot[3, t] -= 0.25 * W_CC * xCC
+                tot[4, t] += 0.25 * Wt_PP * xPP
+                tot[5, t] -= 0.25 * Wt_CP * xCP
+                tot[6, t] += 0.25 * Wt_PC * xPC
+                tot[7, t] -= 0.25 * Wt_CC * xCC
+                continue
+            # ---- centroid convention (production; unchanged) ----
             rb = 0.0; sx = 0.0; sz = 0.0; sg = 0.0
             for b in range(nb):
                 z = Sz[k, t, b]
@@ -289,7 +357,7 @@ def _accumulate(R, Sz, Sx, tab, cnt, time, prm, full):
     return tot, n_jumps, le0, ge0
 
 
-def _unit_partial(path, lo, hi, jumps, w0_only, time, prm, full=True):
+def _unit_partial(path, lo, hi, jumps, w0_only, time, prm, full=True, bead_avg=False):
     """
     MAP step, run in a worker: the partial sums of rows lo..hi of one file (a shard or a data.hdf).
     workflow.map_cached caches the result per unit, so a unit is reduced once.
@@ -318,15 +386,17 @@ def _unit_partial(path, lo, hi, jumps, w0_only, time, prm, full=True):
         raise ValueError(f'{path}: /weights has NaN in S^(m-1)(t_m) / W^(m-1)(t_m) of a jump row. '
                          f'This full_jump=False run was made before RP_MASH wrote its time-dependent '
                          f'weights; re-run it (or pass --w0-only).')
-    tot, n_jumps, le0, ge0 = _accumulate(R, Sz, Sx, tab, cnt, time, prm, full)
+    tot, n_jumps, le0, ge0 = _accumulate(R, Sz, Sx, tab, cnt, time, prm, full, bool(bead_avg))
     return dict(n=np.int64(hi - lo), tot=tot, n_jumps=np.int64(n_jumps),
                 sz0_le0=np.bool_(le0), sz0_ge0=np.bool_(ge0))
 
 
-def _version(prm, w0_only, full=True):
-    """_VERSION plus everything else the partials depend on, so variants never share a cache."""
+def _version(prm, w0_only, full=True, bead_avg=False):
+    """_VERSION plus everything else the partials depend on, so variants never share a cache.
+    (The centroid tag is unchanged from before --bead-avg existed, so old caches stay valid.)"""
     tag = '_'.join(f'{x:.12g}' for x in prm)
-    return f"{_VERSION}_{'w0' if w0_only else 'w'}_{tag}" + ('' if full else '_fj0')
+    return (f"{_VERSION}_{'w0' if w0_only else 'w'}_{tag}" + ('' if full else '_fj0')
+            + ('_bavg' if bead_avg else ''))
 
 
 def default_cache_dir(path, version):
@@ -399,7 +469,7 @@ def has_jump_rule(cfg):
 
 
 def reduce(path, epsil_ovr=None, w0_only=False, ncores=None, unit_rows=1000, cache=True,
-           refresh=False, cache_dir=None):
+           refresh=False, cache_dir=None, bead_avg=False):
     """
     REDUCE step. `path` (a shard directory or a data.hdf) is split into units of at most unit_rows
     rows of one file (workflow.plan_units); every unit is reduced to its partial sums by
@@ -427,10 +497,10 @@ def reduce(path, epsil_ovr=None, w0_only=False, ncores=None, unit_rows=1000, cac
         ncores, why = ncores_source()
     else:
         why = 'given --ncores'
-    version = _version(prm, w0_only, full)
+    version = _version(prm, w0_only, full, bead_avg)
     cache_dir = cache_dir or default_cache_dir(path, version)
     fn = functools.partial(_unit_partial, jumps=jumps, w0_only=w0_only, time=time, prm=prm,
-                           full=full)
+                           full=full, bead_avg=bool(bead_avg))
     parts, st = map_cached(fn, units, cache_dir, version, ncores=ncores, refresh=refresh,
                            use_cache=cache, tag='[rate]')
     n_inprog = sum(not u.complete for u in units)
@@ -453,6 +523,7 @@ def reduce(path, epsil_ovr=None, w0_only=False, ncores=None, unit_rows=1000, cac
                 unit_le0=np.array([bool(p['sz0_le0']) for p in used]),
                 unit_ge0=np.array([bool(p['sz0_ge0']) for p in used]),
                 epsil=float(epsil), nbds=nbds, jumps=bool(jumps), full=full, w0_only=bool(w0_only),
+                bead_avg=bool(bead_avg),
                 config_json=str(cfg_json), n_traj_cfg=int(cfg.get('n_traj', 0)),
                 n_files=len({u.file for u in units}),
                 complete=bool(n_inprog == 0 and len(used) == len(units)), unit_rows=int(unit_rows),
@@ -468,8 +539,8 @@ def reduce(path, epsil_ovr=None, w0_only=False, ncores=None, unit_rows=1000, cac
 # only, 'unit_tot') still loads, and --compact rewrites it.
 SAVE_BLOCKS = 500
 _VERSION_SAVED = _VERSION + 'b'
-_META = ('epsil', 'nbds', 'jumps', 'full', 'w0_only', 'config_json', 'n_traj_cfg', 'n_files', 'complete',
-         'unit_rows')
+_META = ('epsil', 'nbds', 'jumps', 'full', 'w0_only', 'bead_avg', 'config_json', 'n_traj_cfg', 'n_files',
+         'complete', 'unit_rows')
 
 
 def to_blocks(red, nblocks=None):
@@ -519,10 +590,11 @@ def load_reduced(path, epsil_ovr=None):
             raise RuntimeError(f'{path} was written by analyze_rate {ver}, this is {_VERSION_SAVED}: '
                                f'it needs the raw data again')
         red = {k: z[k] for k in z.files}
+    red.setdefault('bead_avg', False)                    # written before --bead-avg: centroid
     red['epsil'] = float(red['epsil'])
     for k in ('nbds', 'n_traj_cfg', 'n_files', 'unit_rows'):
         red[k] = int(red[k])
-    for k in ('jumps', 'full', 'w0_only', 'complete'):
+    for k in ('jumps', 'full', 'w0_only', 'bead_avg', 'complete'):
         red[k] = bool(red[k])
     red['config_json'] = str(red['config_json'])
     red['cache_stats'] = None
@@ -611,23 +683,27 @@ def finish(red, nblocks=None, fitmin=5.0, fitmax=15.0, beta_ovr=None, c0=None):
                 has_jump_rule=has_jump_rule(cfg),
                 n_jumps=n_jumps, jumps=jumps, c0=c0, full_jump=full, Tjump=cfg.get('Tjump'),
                 jump_label=jump_label(cfg),
-                fitmin=fitmin, fitmax=fitmax, w0_only=w0_only,
+                fitmin=fitmin, fitmax=fitmax, w0_only=w0_only, bead_avg=bool(red.get('bead_avg', False)),
                 params=dict(kvec=kvec, epsil=epsil, lbd=lbd, delta=delta))
 
 
 def compute(path, nblocks=None, fitmin=5.0, fitmax=15.0, beta_ovr=None, epsil_ovr=None,
             slab=None, w0_only=False, c0=None, ncores=None, unit_rows=1000,
-            cache=True, refresh=False, cache_dir=None, save_to=None, save_blocks=SAVE_BLOCKS):
+            cache=True, refresh=False, cache_dir=None, save_to=None, save_blocks=SAVE_BLOCKS,
+            bead_avg=False):
     """
     reduce() + finish(): the analysis of a shard directory or a data.hdf -- or of a saved .npz, if
-    `path` is one (its own w0_only then applies).  save_to: also write the per-unit partials there.
+    `path` is one (its own w0_only and bead_avg then apply).  save_to: also write the per-unit partials there.
     (slab is accepted for backward compatibility and ignored.)
     """
     if str(path).endswith('.npz'):
         red = load_reduced(path, epsil_ovr)
+        if bead_avg and not red['bead_avg']:
+            raise RuntimeError(f'--bead-avg given, but {path} holds centroid partials '
+                               f'(the bead-average ones are {saved_name(red["w0_only"], True)})')
     else:
         red = reduce(path, epsil_ovr=epsil_ovr, w0_only=w0_only, ncores=ncores, unit_rows=unit_rows,
-                     cache=cache, refresh=refresh, cache_dir=cache_dir)
+                     cache=cache, refresh=refresh, cache_dir=cache_dir, bead_avg=bead_avg)
         if save_to and epsil_ovr is None:
             save_reduced(save_to, red, save_blocks)
         elif save_to:                        # never overwrite the run's own partials with another epsil
@@ -645,12 +721,12 @@ def raw_source(point_dir):
     return None
 
 
-def saved_path(point_dir, w0_only):
+def saved_path(point_dir, w0_only, bead_avg=False):
     """The saved partials of the variant: rate_nojump.npz for --w0-only, falling back to rate.npz
-    when that run has no jump rule (the two variants are identical then)."""
-    p = os.path.join(point_dir, SAVED[bool(w0_only)])
+    when that run has no jump rule (the two variants are identical then); *_bavg.npz with --bead-avg."""
+    p = os.path.join(point_dir, saved_name(w0_only, bead_avg))
     if w0_only and not os.path.isfile(p):
-        q = os.path.join(point_dir, SAVED[False])
+        q = os.path.join(point_dir, saved_name(False, bead_avg))
         if os.path.isfile(q):
             with np.load(q, allow_pickle=False) as z:
                 if not has_jump_rule(json.loads(str(z['config_json']))):
@@ -661,15 +737,15 @@ def saved_path(point_dir, w0_only):
 _FINISH = ('nblocks', 'fitmin', 'fitmax', 'beta_ovr', 'epsil_ovr', 'c0')
 
 
-def analyze_point(point_dir, w0_only=False, saved_only=False, **kw):
+def analyze_point(point_dir, w0_only=False, saved_only=False, bead_avg=False, **kw):
     """
     (result, 'raw' | 'saved') of one point dir: from its shards/ (or data.hdf) if present -- saving
     rate.npz / rate_nojump.npz next to them -- else (or with saved_only) from the saved .npz.
     """
-    raw, saved = raw_source(point_dir), saved_path(point_dir, w0_only)
+    raw, saved = raw_source(point_dir), saved_path(point_dir, w0_only, bead_avg)
     if raw is not None and not saved_only:
-        return compute(raw, w0_only=w0_only, save_to=os.path.join(point_dir, SAVED[bool(w0_only)]),
-                       **kw), 'raw'
+        return compute(raw, w0_only=w0_only, bead_avg=bead_avg,
+                       save_to=os.path.join(point_dir, saved_name(w0_only, bead_avg)), **kw), 'raw'
     if os.path.isfile(saved):
         r = compute(saved, **{k: v for k, v in kw.items() if k in _FINISH})
         r['w0_only'] = r['w0_only'] or bool(w0_only)      # rate.npz of a jump-free run serves --w0-only
@@ -680,10 +756,10 @@ def analyze_point(point_dir, w0_only=False, saved_only=False, **kw):
 
 def delete_shards(point_dir, r, kw=None, tag='[rate]'):
     """
-    After an analysis of COMPLETE raw data: make sure every variant worth keeping is saved (a run
-    with a jump rule needs both rate.npz and rate_nojump.npz -- the missing one is computed from the
-    shards now), then remove shards/ and shards_partials/.  A data.hdf is left alone.  Returns True
-    if deleted.
+    After an analysis of COMPLETE raw data: make sure every variant worth keeping is saved -- for
+    BOTH estimators (centroid: rate*.npz, --bead-avg: rate*_bavg.npz), and for a run with a jump rule
+    both the with-jumps and the --w0-only curve; the missing ones are computed from the shards now --
+    then remove shards/ and shards_partials/.  A data.hdf is left alone.  Returns True if deleted.
     """
     if not r.get('complete', False) or r['n_traj'] < r['n_traj_cfg']:
         print(f"{tag} NOT deleting the shards: {r['n_traj']} of {r['n_traj_cfg']} trajectories read"
@@ -695,15 +771,18 @@ def delete_shards(point_dir, r, kw=None, tag='[rate]'):
         if os.path.isfile(os.path.join(point_dir, 'data.hdf')):
             print(f"{tag} raw data is a data.hdf: not deleted automatically", flush=True)
         return False
-    need = [False, True] if r.get('has_jump_rule', True) else [False]
-    for w0 in need:
-        p = os.path.join(point_dir, SAVED[w0])
+    need = [(w0, ba) for ba in (False, True)
+            for w0 in ([False, True] if r.get('has_jump_rule', True) else [False])]
+    for w0, ba in need:
+        p = os.path.join(point_dir, saved_name(w0, ba))
         if not os.path.isfile(p):
-            print(f"{tag} saving the {'no-jump (--w0-only)' if w0 else 'with-jumps'} variant too before "
-                  f"deleting: {SAVED[w0]}", flush=True)
+            print(f"{tag} saving the {'no-jump (--w0-only)' if w0 else 'with-jumps'}, "
+                  f"{'bead-average' if ba else 'centroid'} variant too before deleting: "
+                  f"{saved_name(w0, ba)}", flush=True)
             k = {x: v for x, v in (kw or {}).items() if x in ('ncores', 'unit_rows', 'refresh')}
-            save_reduced(p, reduce(shards, w0_only=w0, **k), (kw or {}).get('save_blocks', SAVE_BLOCKS))
-    missing = [SAVED[w0] for w0 in need if not os.path.isfile(os.path.join(point_dir, SAVED[w0]))]
+            save_reduced(p, reduce(shards, w0_only=w0, bead_avg=ba, **k),
+                         (kw or {}).get('save_blocks', SAVE_BLOCKS))
+    missing = [saved_name(*v) for v in need if not os.path.isfile(os.path.join(point_dir, saved_name(*v)))]
     if missing:                                                        # belt and braces
         raise RuntimeError(f'{missing} missing in {point_dir or "."}: refusing to delete the shards')
     gone = []
@@ -712,7 +791,7 @@ def delete_shards(point_dir, r, kw=None, tag='[rate]'):
         if os.path.isdir(p):
             shutil.rmtree(p)
             gone.append(name + '/')
-    print(f"{tag} deleted {' and '.join(gone)} (results kept in {', '.join(SAVED[w0] for w0 in need)})",
+    print(f"{tag} deleted {' and '.join(gone)} (results kept in {', '.join(saved_name(*v) for v in need)})",
           flush=True)
     return True
 
@@ -831,7 +910,8 @@ def _plot(out, r, tmax=None):
                  f"{r['jump_label']}\n"
                  f"P2eq={r['P2eq']:.6f} (beta={r['beta']:g}, epsil={p['epsil']:g})   "
                  f"fit window [{fmin:g}, {fmax:g}]"
-                 + ("   [W^(0) ONLY -- no-jump baseline]" if r['w0_only'] else ""), fontsize=11)
+                 + ("   [W^(0) ONLY -- no-jump baseline]" if r['w0_only'] else "")
+                 + ("   [BEAD AVERAGE]" if r.get('bead_avg') else ""), fontsize=11)
     fig.tight_layout(rect=(0, 0, 1, 0.96))
     fig.savefig(out, dpi=200)
     plt.close(fig)
@@ -863,6 +943,9 @@ def _main():
     ap.add_argument('--epsil',   type=float, default=None, help='override driving force epsil')
     ap.add_argument('--w0-only', action='store_true',
                     help='ignore the jumps: W^(m) -> W^(0), W^(m)(t) -> W^(0)(t) (no-jump baseline)')
+    ap.add_argument('--bead-avg', action='store_true',
+                    help='bead-average each <...> term whole (bead b paired across time) instead of '
+                         'evaluating K, D at the centroid; saved as rate_bavg.npz / rate_nojump_bavg.npz')
     ap.add_argument('--c0',      type=float, default=None,
                     help='no-jump runs only: initial sampling factor (1 hemisphere, 2 full sphere); '
                          'default: inferred from Sz(0)')
@@ -882,40 +965,41 @@ def _main():
     ap.add_argument('--out',     default='analyze_rate.png', help='output png')
     a = ap.parse_args()
     if a.compact:
-        for name in SAVED.values():
+        for name in list(SAVED.values()) + list(SAVED_BAVG.values()):
             if os.path.isfile(name):
                 res = compact(name, a.save_blocks)
                 print(f'[rate] {name}: ' + ('already compact' if res is None else
                                             f'{res[0] / 1e6:.1f} MB -> {res[1] / 1e6:.2f} MB'))
         return
-    if a.w0_only and a.out == 'analyze_rate.png':
-        a.out = 'analyze_rate_nojump.png'
+    if a.out == 'analyze_rate.png':
+        a.out = 'analyze_rate' + ('_nojump' if a.w0_only else '') + ('_bavg' if a.bead_avg else '') + '.png'
     kw = dict(nblocks=a.nblocks, fitmin=a.fitmin, fitmax=a.fitmax, beta_ovr=a.beta, epsil_ovr=a.epsil,
               c0=a.c0, ncores=a.ncores, unit_rows=a.unit_rows, cache=not a.no_cache, refresh=a.refresh,
               cache_dir=a.cache_dir, save_blocks=a.save_blocks)
     try:
         if a.file is None:                   # this point dir: raw data if present, else the saved .npz
-            r, src = analyze_point('', w0_only=a.w0_only, saved_only=a.saved_only, **kw)
-            path = raw_source('') if src == 'raw' else saved_path('', a.w0_only)
+            r, src = analyze_point('', w0_only=a.w0_only, saved_only=a.saved_only, bead_avg=a.bead_avg, **kw)
+            path = raw_source('') if src == 'raw' else saved_path('', a.w0_only, a.bead_avg)
         else:
             path = a.file
             is_npz = path.endswith('.npz')
             save_to = None if is_npz else os.path.join(os.path.dirname(os.path.normpath(path)),
-                                                      SAVED[bool(a.w0_only)])
-            r = compute(path, w0_only=a.w0_only, save_to=save_to, **kw)
+                                                      saved_name(a.w0_only, a.bead_avg))
+            r = compute(path, w0_only=a.w0_only, save_to=save_to, bead_avg=a.bead_avg, **kw)
             src = 'saved' if is_npz else 'raw'
     except RuntimeError as e:
         raise SystemExit(f'[rate] {e}')
     _plot(a.out, r, tmax=a.tmax)
     if src == 'raw' and a.epsil is None:
         print(f"[rate] saved the block partials to "
-              f"{os.path.join(os.path.dirname(os.path.normpath(path)), SAVED[bool(a.w0_only)])}")
+              f"{os.path.join(os.path.dirname(os.path.normpath(path)), saved_name(a.w0_only, a.bead_avg))}")
     elif src == 'saved':
         print(f"[rate] analysed from {path} (no raw data read)")
 
     p = r['params']
     print(f"[rate] {path}: n_traj={r['n_traj']} from {r['n_files']} file(s) / {r['n_units']} unit(s), "
-          f"nbds={r['nbds']}, nblocks={r['nblocks']}" + ("  [W^(0) ONLY]" if r['w0_only'] else ""))
+          f"nbds={r['nbds']}, nblocks={r['nblocks']}" + ("  [W^(0) ONLY]" if r['w0_only'] else "")
+          + ("  [BEAD AVERAGE]" if r['bead_avg'] else "  [centroid]"))
     if r['jumps']:
         print(f"[rate] {r['jump_label']} full_jump={r['full_jump']}  total jumps across all trajectories: "
               f"{r['n_jumps']} ({r['n_jumps'] / r['n_traj']:.3f} per trajectory)")
